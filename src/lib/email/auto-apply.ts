@@ -55,6 +55,7 @@ export async function loadApps(userId: string): Promise<AppLike[]> {
       statusChangedAt: true,
       appliedAt: true,
       createdAt: true,
+      url: true,
     },
   });
   const times = await statusTimes(userId, apps);
@@ -65,7 +66,36 @@ export async function loadApps(userId: string): Promise<AppLike[]> {
     title: a.title,
     status: a.status,
     statusAt: times.get(a.id) ?? null,
+    url: a.url,
   }));
+}
+
+/**
+ * Point an existing application at the catalog job and the source message when those are still empty.
+ * Never steals a jobId that already belongs to another of the user's applications.
+ */
+export async function backfillApplicationLink(
+  tx: Tx | typeof db,
+  userId: string,
+  applicationId: string,
+  link: { jobId?: string | null; messageId?: string | null },
+) {
+  const jobId = link.jobId ?? null;
+  const messageId = link.messageId ?? null;
+  if (!jobId && !messageId) return;
+  const cur = await tx.application.findFirst({
+    where: { id: applicationId, userId },
+    select: { jobId: true, emailMessageId: true },
+  });
+  if (!cur) return;
+  const data: { jobId?: string; emailMessageId?: string } = {};
+  if (!cur.jobId && jobId) {
+    const holders = await tx.application.findMany({ where: { userId, jobId }, select: { id: true } });
+    if (!holders.some((h) => h.id !== applicationId)) data.jobId = jobId;
+  }
+  if (!cur.emailMessageId && messageId) data.emailMessageId = messageId;
+  if (!Object.keys(data).length) return;
+  await tx.application.updateMany({ where: { id: applicationId, userId }, data });
 }
 
 /** The source email: a new candidate row to create, or an existing PENDING one to claim. */
@@ -96,6 +126,8 @@ export async function autoUpdate(input: {
   confidence: number;
   emailDate: Date;
   candidate: CandidateRef;
+  /** Catalog job and source message to store on the row when it doesn't have them yet. */
+  link?: { jobId?: string | null; messageId?: string | null };
 }): Promise<AutoChange> {
   const { userId, app, to } = input;
   return db.$transaction(async (tx) => {
@@ -114,6 +146,7 @@ export async function autoUpdate(input: {
       },
     });
     if (r.count !== 1) throw new AlreadyHandled();
+    if (input.link) await backfillApplicationLink(tx, userId, app.id, input.link);
     const candidateId = await attachCandidate(tx, input.candidate, app.id, userId);
     const log = await tx.applicationStatusChange.create({
       data: {

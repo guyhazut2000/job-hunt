@@ -19,6 +19,7 @@ import { People } from "@/components/outreach/People";
 import { SalarySection } from "@/components/salary/SalarySection";
 import { HiringProcessSection } from "@/components/hiring/HiringProcessSection";
 import { JobPrepLinks } from "@/components/JobPrepLinks";
+import { MarkAppliedButton } from "@/components/applications/MarkAppliedButton";
 import { SaveJobButton } from "@/components/SaveJobButton";
 import { Button } from "@/components/ui/button";
 import { track } from "@/lib/analytics";
@@ -31,6 +32,8 @@ import { linkedinLinkFor, needsLinkedinCheck } from "@/lib/linkedin/jobs";
 import { resolveLinkedinJob } from "@/lib/linkedin/resolve";
 import { MatchReasons } from "@/components/profile/MatchReasons";
 import { autoApplyStrings } from "@/lib/i18n/auto-apply";
+import { cvStandardStrings } from "@/lib/i18n/cv-standard";
+import { isAppliedStatus } from "@/lib/jobs/filters";
 import { hasScorableProfile, scoreMatch, toCandidate } from "@/lib/profile/score";
 
 export const dynamic = "force-dynamic";
@@ -126,6 +129,36 @@ export default async function JobPage({
   );
 
   const applyCopy = autoApplyStrings(locale);
+  const cvGate = cvStandardStrings(locale).kanbanGate;
+  const applied = !!application && isAppliedStatus(application.status);
+  const viaEmail = !!application && (application.source === "EMAIL" || !!application.emailMessageId);
+  const applyButton = (placement: "page" | "bar") => (
+    <Button asChild size="lg" variant={applied ? "outline" : "default"} className="w-full">
+      <OutboundLink href={job.applyUrl} event="job_apply_click" kind="company" jobId={job.id} placement={placement}>
+        {applied ? t.jobs.openPosting : t.jobs.apply}
+        <ExternalLink data-icon="inline-end" aria-hidden />
+      </OutboundLink>
+    </Button>
+  );
+  const appliedNotice = applied && application && (
+    <p className="bg-fit/10 text-fit rounded-md px-3 py-2 text-sm font-semibold" data-testid="already-applied">
+      {t.jobs.alreadyApplied} <span className="font-bold">{t.status[application.status]}</span>
+      <span className="text-foreground/80 mt-0.5 block text-xs font-medium">
+        {viaEmail ? t.jobs.appliedViaEmail : t.jobs.appliedViaManual}
+      </span>
+    </p>
+  );
+  const markApplied = userId && (
+    <MarkAppliedButton
+      jobId={job.id}
+      applicationId={application?.id}
+      applied={applied}
+      label={t.jobs.markApplied}
+      doneLabel={t.jobs.markedApplied}
+      cvText={cvGate.text}
+      cvCta={cvGate.cta}
+    />
+  );
   const prepareForm = () => (
     <form action={prepareApply}>
       <input type="hidden" name="jobId" value={job.id} />
@@ -133,15 +166,6 @@ export default async function JobPage({
         {applyCopy.prepare}
       </Button>
     </form>
-  );
-
-  const applyButton = (placement: "page" | "bar") => (
-    <Button asChild size="lg" className="w-full">
-      <OutboundLink href={job.applyUrl} event="job_apply_click" kind="company" jobId={job.id} placement={placement}>
-        {t.jobs.apply}
-        <ExternalLink data-icon="inline-end" aria-hidden />
-      </OutboundLink>
-    </Button>
   );
 
   const matchPanel = match ? (
@@ -245,6 +269,8 @@ export default async function JobPage({
             )}
             {/* mobile: the action bar keeps only the primary apply button */}
             <div className="flex flex-col gap-2 pt-1 sm:max-w-sm lg:hidden">
+              {appliedNotice}
+              {markApplied}
               {prepareForm()}
               {linkedinSlot("page")}
               <LinkedinCompanyButton company={job.company} jobId={job.id} s={li} />
@@ -312,7 +338,9 @@ export default async function JobPage({
           className="scroll-thin sticky top-[calc(var(--header-h)+1rem)] -mx-1 hidden max-h-[calc(100dvh-var(--header-h)-2rem)] flex-col gap-4 self-start overflow-y-auto px-1 pb-1 lg:flex"
         >
           <div className="bg-card flex flex-col gap-2 rounded-lg border p-4">
+            {appliedNotice}
             {applyButton("page")}
+            {markApplied}
             {prepareForm()}
             {linkedinSlot("page")}
             <LinkedinCompanyButton company={job.company} jobId={job.id} s={li} />
@@ -330,6 +358,18 @@ export default async function JobPage({
       {/* mobile action bar — sits above the bottom nav */}
       <div className="bg-background/95 fixed inset-x-0 bottom-[calc(var(--bottom-nav-h)+env(safe-area-inset-bottom))] z-30 flex gap-2 border-t px-4 py-3 backdrop-blur-md md:bottom-0 lg:hidden">
         <div className="flex-1">{applyButton("bar")}</div>
+        {userId && (
+          <MarkAppliedButton
+            jobId={job.id}
+            applicationId={application?.id}
+            applied={applied}
+            label={t.jobs.markApplied}
+            doneLabel={t.jobs.markedApplied}
+            cvText={cvGate.text}
+            cvCta={cvGate.cta}
+            compact
+          />
+        )}
         {userId && (
           <Button asChild variant="outline" size="icon-lg">
             <a href="#cv-tips-m" aria-label={t.jobs.cvTips} title={t.jobs.cvTips}>

@@ -1,7 +1,14 @@
 import type { EmailProvider, EmailSyncSettings, Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { analyzeMessage, findApplication, type Analysis, type AnalyzeContext, type AppLike } from "./analyze";
-import { AlreadyHandled, autoCreate, autoUpdate, loadApps, type AutoChange } from "./auto-apply";
+import {
+  AlreadyHandled,
+  autoCreate,
+  autoUpdate,
+  backfillApplicationLink,
+  loadApps,
+  type AutoChange,
+} from "./auto-apply";
 import { notifyAutoChanges } from "./auto-notify";
 import { decryptSecret } from "./crypto";
 import { classify, isAtsSender, parseFrom, type MailMessage } from "./parse";
@@ -42,8 +49,12 @@ export async function getSettings(userId: string): Promise<EmailSyncSettings> {
 
 async function loadContext(userId: string, settings: EmailSyncSettings): Promise<AnalyzeContext> {
   const [companies, jobs, applications] = await Promise.all([
-    db.company.findMany({ select: { id: true, name: true, slug: true, website: true } }),
-    db.job.findMany({ select: { id: true, title: true, companyId: true, isActive: true } }),
+    db.company.findMany({
+      select: { id: true, name: true, slug: true, website: true, nameHe: true, aliases: true },
+    }),
+    db.job.findMany({
+      select: { id: true, title: true, companyId: true, isActive: true, externalId: true, applyUrl: true },
+    }),
     loadApps(userId),
   ]);
   return {
@@ -125,7 +136,11 @@ export async function processMessages(
     const link = messageUrl(provider, m.id);
 
     if (a.action === "duplicate") {
+      if (a.applicationId)
+        await backfillApplicationLink(db, userId, a.applicationId, { jobId: a.matchedJobId, messageId: m.id });
       await db.emailCandidate.create({ data: { ...data, status: "DUPLICATE" } });
+      const tracked = a.applicationId ? ctx.applications.find((x) => x.id === a.applicationId) : undefined;
+      if (tracked && !tracked.jobId && a.matchedJobId) tracked.jobId = a.matchedJobId;
       sum.duplicates++;
     } else if (a.action === "review") {
       await db.emailCandidate.create({ data: { ...data, status: "PENDING" } });
@@ -141,9 +156,11 @@ export async function processMessages(
           confidence: a.confidence,
           emailDate: m.date,
           candidate: { create: data },
+          link: { jobId: a.matchedJobId, messageId: m.id },
         });
         app.status = a.newStatus;
         app.statusAt = m.date;
+        if (!app.jobId && a.matchedJobId) app.jobId = a.matchedJobId;
         changes.push(ch);
         sum.updated++;
       } catch (e) {
@@ -219,6 +236,11 @@ export async function applyPendingCandidates(
         const to = nextStatus(existing.app.status, detected);
         if (!to) {
           // Already reflected on the board (or would move backwards): nothing left to review.
+          await backfillApplicationLink(db, userId, existing.app.id, {
+            jobId: c.matchedJobId,
+            messageId: c.messageId,
+          });
+          if (!existing.app.jobId && c.matchedJobId) existing.app.jobId = c.matchedJobId;
           await db.emailCandidate.updateMany({
             where: { id: c.id, status: "PENDING" },
             data: { status: "DUPLICATE", applicationId: existing.app.id },
@@ -233,9 +255,11 @@ export async function applyPendingCandidates(
           confidence: c.confidence,
           emailDate: c.receivedAt,
           candidate: ref,
+          link: { jobId: c.matchedJobId, messageId: c.messageId },
         });
         existing.app.status = to;
         existing.app.statusAt = c.receivedAt;
+        if (!existing.app.jobId && c.matchedJobId) existing.app.jobId = c.matchedJobId;
         out.push(ch);
       } else {
         const ch = await autoCreate({

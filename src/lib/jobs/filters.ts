@@ -30,6 +30,10 @@ export const COMPANY_FIT_THRESHOLD = 65;
 /** Statuses that mean "I already applied" (anything past SAVED in the tracker). */
 export const APPLIED_STATUSES = ["APPLIED", "SCREENING", "INTERVIEW", "OFFER", "REJECTED"] as const;
 
+export function isAppliedStatus(status: string): status is (typeof APPLIED_STATUSES)[number] {
+  return (APPLIED_STATUSES as readonly string[]).includes(status);
+}
+
 export interface JobFilters {
   q?: string;
   /** Engineering specialisation (legacy single-select, still linked from the home page). */

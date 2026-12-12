@@ -5,6 +5,7 @@ import { auth } from "@/auth";
 import { insidersByCompany } from "@/lib/referrals/server";
 import { FilterSheet } from "@/components/FilterSheet";
 import { ScrollFade } from "@/components/ScrollFade";
+import { ApplyDayBar } from "@/components/applications/ApplyDayBar";
 import { JobCard, JobList } from "@/components/JobCard";
 import { JobFilterForm, type Facets } from "@/components/JobFilters";
 import { SortMenu } from "@/components/SortMenu";
@@ -67,6 +68,9 @@ import { fillR, rankingStrings } from "@/lib/i18n/ranking";
 import { PersonalWhy } from "@/components/ranking/PersonalWhy";
 import { SlidersHorizontal, TrendingUp } from "lucide-react";
 import { stepUpStrings } from "@/lib/i18n/step-up";
+import { applyDayStrings } from "@/lib/i18n/apply-day";
+import { loadApplyDay } from "@/lib/applications/goal-server";
+import { isAppliedStatus } from "@/lib/jobs/filters";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = localizedTitle("jobs");
@@ -286,6 +290,30 @@ export default async function JobsPage({
     estimated ||= r.batch.estimated;
   }
 
+  const appliedRows = userId
+    ? await db.application.findMany({
+        where: { userId, jobId: { not: null } },
+        select: { id: true, jobId: true, status: true, source: true, emailMessageId: true },
+      })
+    : [];
+  const appliedByJob = new Map(
+    appliedRows.flatMap((a) =>
+      a.jobId && isAppliedStatus(a.status)
+        ? [
+            [
+              a.jobId,
+              {
+                id: a.id,
+                status: a.status,
+                via: a.source === "EMAIL" || a.emailMessageId ? ("email" as const) : ("manual" as const),
+              },
+            ] as const,
+          ]
+        : [],
+    ),
+  );
+  const appliedIds = new Set(appliedByJob.keys());
+
   // Map view: company×place markers for every matching job, with commute per marker.
   let map: ReturnType<typeof buildMarkers> | null = null;
   if (isMap) {
@@ -304,7 +332,7 @@ export default async function JobsPage({
       take: 3000,
     });
     const scores = new Map(scoredAll.map((x) => [x.job.id, x.score]));
-    map = buildMarkers(mapRows, locale, candidate ? scores : undefined);
+    map = buildMarkers(mapRows, locale, candidate ? scores : undefined, appliedIds);
     if (commuteOpts && map.markers.length) {
       const batch = await getCommuteTimes({ ...commuteOpts, dests: map.markers.map((m) => m.dest) });
       estimated ||= batch.estimated;
@@ -388,8 +416,9 @@ export default async function JobsPage({
   ];
   const clearSearchHref = href({ ...filters, q: undefined, page: 1 });
   // "יש לך מכר בפנים" (#92): the signed-in user's insider contacts at these companies.
-  const insiders = await insidersByCompany(userId, [
-    ...new Map([...top, ...rows].map(({ job }) => [job.company.id, job.company])).values(),
+  const [insiders, applyDay] = await Promise.all([
+    insidersByCompany(userId, [...new Map([...top, ...rows].map(({ job }) => [job.company.id, job.company])).values()]),
+    userId ? loadApplyDay(userId, now) : Promise.resolve(null),
   ]);
   const insiderFor = (companyId: string) => {
     const list = insiders.get(companyId);
@@ -445,6 +474,8 @@ export default async function JobsPage({
             />
           </div>
         </header>
+
+        {applyDay && <ApplyDayBar day={applyDay} s={applyDayStrings(locale)} />}
 
         <SearchBox s={ss.jobs} suggestions={suggestions} testId="jobs-search" />
         {filters.q && <SearchExpansionHint labels={alsoShowing} template={ss.alsoShowing} />}
@@ -634,7 +665,14 @@ export default async function JobsPage({
             </div>
             <JobList>
               {top.map(({ job, score }) => (
-                <JobCard key={job.id} job={job} t={t} score={score} insider={insiderFor(job.company.id)} />
+                <JobCard
+                  key={job.id}
+                  job={job}
+                  t={t}
+                  score={score}
+                  insider={insiderFor(job.company.id)}
+                  applied={appliedByJob.get(job.id)}
+                />
               ))}
             </JobList>
           </section>
@@ -712,6 +750,7 @@ export default async function JobsPage({
                 commute={rowCommute?.get(job.id)?.commute}
                 commuteMode={filters.cmode}
                 insider={insiderFor(job.company.id)}
+                applied={appliedByJob.get(job.id)}
               />
             ))}
           </JobList>
