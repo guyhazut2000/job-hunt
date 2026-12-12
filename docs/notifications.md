@@ -157,7 +157,8 @@ channel with `nextAttemptAt` pushed past quiet hours. `processDeliveries()`:
 
 - `/api/cron/ingest` — after ingest, runs saved-search, followed-company and scan-failure alerts and
   flushes deliveries.
-- `/api/cron/scan` — the **fast scan**, every 15 min in the daytime from GitHub Actions (below).
+- `/api/cron/scan` — the **fast scan**. An external scheduler calls it every 5 minutes in the daytime;
+  GitHub Actions is the 15-minute fallback (below).
 - `/api/cron/notify` at `30 5 * * *` and `0 15 * * *` UTC (07:30 / 17:00 Israel in winter) — runs
   searches, followed companies, scan failures, follow-ups, saved-job closed/updated alerts, what's-new
   announcements, flushes deliveries deferred by quiet hours, and purges expired AI cache rows plus AI
@@ -172,45 +173,93 @@ All require `Authorization: Bearer $CRON_SECRET` (`/api/cron/scan` also accepts
 
 ## Fast scan
 
-Vercel Hobby crons run at most once a day each, so new jobs used to wait up to a day. The fast scan
-uses **GitHub Actions' scheduler** (free) to call the app more often:
+Vercel Hobby crons run at most once a day each, so new jobs used to wait up to a day. A 5-minute
+external scheduler calls the app during the day; GitHub Actions remains a slower fallback.
 
-- `.github/workflows/fast-scan.yml` runs `*/15 5-19 * * *` UTC (07:00–21:45 Israel in winter,
-  08:00–22:45 in summer) plus a manual "Run workflow" button. It sends one `POST /api/cron/scan` with
-  `Authorization: Bearer $SCAN_TRIGGER_SECRET` and fails (→ GitHub email) on a non-200 response. The
-  runner never gets database credentials.
-- `/api/cron/scan` (`maxDuration` 120 s) refreshes the **stalest** AUTO boards for 45 s
-  (`FAST_SCAN_BUDGET_MS`, same `ingestAllDetailed` as the daily crons, without the sources sync),
-  then immediately runs saved-search, followed-company and scan-failure alerts and flushes the send
-  queue. Boards it didn't reach are first in line next time, so every board is visited in rotation.
-- Only **stale** boards are scanned: synced more than an hour ago (`FAST_SCAN_STALE_MS`), never synced,
-  or failing. Boards the daily run or an earlier tick just read are counted as `fresh` and skipped.
-- The response summary: `companies` scanned this tick, `remaining` = stale boards it didn't reach
-  (the real backlog, per provider in `remainingByProvider`), `fresh` = skipped as recently synced.
-  Before this filter `remaining` counted every board the tick didn't get to (e.g. 152–154 of ~337 on
-  every tick, even right after a full daily run), because each tick re-read already-fresh boards.
-  Comeet (~170 boards, one shared host, ~40 boards per tick) is usually the only provider with a
-  backlog.
-- If an ingest run (daily cron or a previous fast scan) started in the last 6 minutes and hasn't
-  finished, the tick is skipped (`{"skipped":"scan in progress"}`).
-- Typical latency from "posted on the company's ATS" to your phone: ~15–40 min in the daytime
-  (rotation + GitHub's schedule delay). Overnight only the daily crons run; quiet hours hold
-  push/Telegram until morning anyway.
+### External 5-minute schedule
 
-### Free-tier budget (why every 15 min, daytime only)
+Point cron-job.org, Upstash QStash, or any HTTPS cron at the production app. Daytime only
+(`*/5 5-19 * * *` UTC ≈ 07:00–21:55 Israel in winter, 08:00–22:55 in summer), same window as the
+GitHub fallback:
 
-| Resource                    | Free limit                       | Fast scan cost (estimate)                                                                                                            |
-| --------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| GitHub Actions              | Unlimited on a **public** repo   | ~60 runs/day × <1 min. If the repo goes private: ~60 billed min/day ≈ 1,800 of the 2,000 free min/month — reduce to `*/30`.          |
-| Vercel function duration    | 300 s max (Hobby)                | 45 s scan + alerts, `maxDuration` 120 s.                                                                                             |
-| Vercel active CPU           | 4 CPU-h/month                    | The scan is mostly waiting on HTTP; a few CPU-seconds per run → roughly 1.5–3 CPU-h/month. Watch the Usage page.                     |
-| Vercel memory / invocations | 360 GB-h, 1M invocations         | ~60 × ~50 s × 2 GB ≈ 50 GB-h/month; invocations negligible.                                                                          |
-| Neon compute                | 100 CU-h/month (0.25 CU ≈ 400 h) | Keeps the DB awake most of the 15 daytime hours (it suspends after 5 idle min): ≈ 6–9 h/day ≈ 45–70 CU-h/month with everything else. |
+```
+POST https://job-hunt-nine-orcin.vercel.app/api/cron/scan
+Authorization: Bearer $SCAN_TRIGGER_SECRET
+```
 
-Tuning: change the `cron:` line in the workflow (e.g. `*/30` halves every cost above, or widen the
-hours) or `FAST_SCAN_BUDGET_MS`. To pause it, disable the workflow in the GitHub Actions tab (or
-remove the repo secret — the job then exits with a warning). Scheduled workflows are paused by
-GitHub after 60 days without repo activity; re-enable them in the Actions tab.
+`CRON_SECRET` is accepted in that header too. Optional query:
+
+- `?tier=all` (default) — hot boards first, then standard boards with whatever budget is left
+- `?tier=hot` — hot boards only
+
+QStash signs requests with its own `Authorization` header. Set
+`Upstash-Forward-Authorization: Bearer $SCAN_TRIGGER_SECRET` on the publish; QStash delivers that
+value to the app as `Authorization`.
+
+The JSON body reports `hotScanned`, `standardScanned`, `hotRemaining`, `standardRemaining`,
+`newJobs` and `durationMs` (the same counts are repeated under `summary`, which is what the GitHub
+workflow prints). `401` means the bearer secret was missing or wrong; `400` means `tier` was not
+`hot` or `all`.
+
+### Tiers
+
+`/api/cron/scan` (`maxDuration` 120 s) spends `FAST_SCAN_BUDGET_MS` (45 s) starting boards, then runs
+saved-search, followed-company, high-match and scan-failure alerts and flushes the send queue. It
+does not sync the source catalog. Two tiers share that budget:
+
+- **Hot (5 min, `HOT_STALE_MS`).** `GREENHOUSE`, `LEVER`, `ASHBY` and `COMEET` boards that someone
+  follows, that an active saved search names (`company=` slug), or that showed up in a `JOB_MATCH`,
+  `HIGH_MATCH` or `COMPANY_JOBS` alert in the last 7 days. Due hot boards are scanned first, stalest
+  first. A failing board is due even if it was read a minute ago.
+- **Standard (30–45 min, default 40, `FAST_SCAN_STALE_MS`).** Every other AUTO board that is safe to
+  poll often (the fast APIs above when they are not hot, plus Workable, SmartRecruiters, Recruitee
+  and WordPress). Scanned only with the time left after the hot queue.
+  `FAST_SCAN_STANDARD_STALE_MIN` overrides the window and is clamped to 30–45.
+- **Heavy providers stay on the daily ingest** (`vercel.json`): Workday, Oracle HCM, SuccessFactors,
+  Eightfold, Jibe and Amazon. They are counted as `excludedHeavy` and are not part of either queue,
+  even when the company is followed.
+
+Never-synced boards and boards past their tier's window are due. Boards read more recently are
+`fresh` and skipped, so a tick does not re-read the catalog. `remaining` / `hotRemaining` /
+`standardRemaining` count due boards this tick did not reach (per provider in
+`remainingByProvider`). On `?tier=hot`, `standardRemaining` is still the standard backlog.
+
+Comeet (~170 boards, one shared host) is usually the provider with a standard backlog; a tick still
+gets through a few dozen of those after the hot queue.
+
+### Overlap
+
+A tick is skipped (`{"skipped":"scan in progress"}`) only when an ingest run has **no** `finishedAt`
+and started within the last 4 minutes (`OVERLAP_WINDOW_MS`). That covers a scan that is actually in
+flight (the function limit is 120 s) without letting a crashed row block the next 5-minute tick.
+A run that already finished does not block the following tick.
+
+Hot boards are typically on the phone within 5–10 minutes of being posted in the daytime. Standard
+boards wait for their 30–45 minute window plus rotation. Overnight only the daily crons run; quiet
+hours hold push/Telegram until morning anyway.
+
+### GitHub Actions fallback
+
+`.github/workflows/fast-scan.yml` runs `*/15 5-19 * * *` UTC plus a manual "Run workflow" button.
+It sends one `POST /api/cron/scan` with `Authorization: Bearer $SCAN_TRIGGER_SECRET` and fails
+(→ GitHub email) on a non-200 response. The runner never gets database credentials. GitHub may delay
+scheduled runs, which is why the 5-minute path is the external cron.
+
+### Free-tier budget (daytime only)
+
+| Resource                    | Free limit                       | Fast scan cost (estimate)                                                                                                                                                                       |
+| --------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Actions              | Unlimited on a **public** repo   | Fallback only: ~60 runs/day × <1 min (`*/15`). The 5-minute cron is external and spends no Actions minutes. If the repo goes private, ~60 billed min/day — reduce the workflow to `*/30`.       |
+| Vercel function duration    | 300 s max (Hobby)                | Each tick stops starting boards after 45 s (`FAST_SCAN_BUDGET_MS`); `maxDuration` 120 s. Hot boards go first, so a tick with an empty standard backlog is shorter.                              |
+| Vercel active CPU           | 4 CPU-h/month                    | The scan is mostly waiting on HTTP. A 5-minute daytime cron is ~180 invocations/day; watch the Usage page and narrow the hours if CPU climbs.                                                   |
+| Vercel memory / invocations | 360 GB-h, 1M invocations         | Invocations stay far under 1M. Memory scales with how long each tick actually runs (45 s only while a backlog remains).                                                                         |
+| Neon compute                | 100 CU-h/month (0.25 CU ≈ 400 h) | A tick every 5 minutes leaves little idle time, so the database stays warm through the daytime window (it suspends after 5 idle minutes). Narrow the cron hours if compute approaches 100 CU-h. |
+
+Tuning: narrow the external cron's hours, raise `FAST_SCAN_STANDARD_STALE_MIN` (30–45), or lower
+`FAST_SCAN_BUDGET_MS`. The GitHub workflow's `cron:` line only affects the fallback. To pause the
+fallback, disable the workflow in the GitHub Actions tab (or remove the repo secret — the job then
+exits with a warning). Scheduled workflows are paused by GitHub after 60 days without repo activity;
+re-enable them in the Actions tab. Pause the external cron on its own dashboard.
 
 Not chosen: running the scan on the Actions runner itself (would need `DATABASE_URL` as a GitHub
 secret — more exposure) and Vercel Pro crons (paid).
@@ -227,7 +276,7 @@ be up to ~2h apart. The reminders are built around that:
 
 If an hourly run is missed entirely (platform hiccup), the next one catches up within those windows.
 For minute-precise reminders you would need an external scheduler calling `/api/cron/hourly` more
-often — not set up (new-job alerts do get one: the fast scan below).
+often — not set up (new-job alerts use the fast scan above).
 
 ### Study / interview / digest settings
 
@@ -237,16 +286,17 @@ table as the other kinds. Interview dates are entered on the tracker card (`/das
 
 ## Environment
 
-| Variable                  | Purpose                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `VAPID_PUBLIC_KEY`        | Web push public key (sent to the browser).                                                                                      |
-| `VAPID_PRIVATE_KEY`       | Web push private key — server only, mark **sensitive**.                                                                         |
-| `VAPID_SUBJECT`           | `mailto:` contact for push services (default `mailto:notifications@job-hunt.local`).                                            |
-| `TELEGRAM_BOT_TOKEN`      | Enables the Telegram channel. Without it the UI says "not configured".                                                          |
-| `TELEGRAM_BOT_USERNAME`   | Bot username without `@`, used for the one-tap `t.me/<bot>?start=CODE` link.                                                    |
-| `TELEGRAM_WEBHOOK_SECRET` | Shared secret Telegram sends in `X-Telegram-Bot-Api-Secret-Token`.                                                              |
-| `APP_URL`                 | Public base URL for links in push/Telegram (falls back to the Vercel production URL).                                           |
-| `SCAN_TRIGGER_SECRET`     | Bearer secret for `/api/cron/scan`; the same value is the GitHub Actions repo secret `SCAN_TRIGGER_SECRET`. Mark **sensitive**. |
+| Variable                       | Purpose                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `VAPID_PUBLIC_KEY`             | Web push public key (sent to the browser).                                                                                      |
+| `VAPID_PRIVATE_KEY`            | Web push private key — server only, mark **sensitive**.                                                                         |
+| `VAPID_SUBJECT`                | `mailto:` contact for push services (default `mailto:notifications@job-hunt.local`).                                            |
+| `TELEGRAM_BOT_TOKEN`           | Enables the Telegram channel. Without it the UI says "not configured".                                                          |
+| `TELEGRAM_BOT_USERNAME`        | Bot username without `@`, used for the one-tap `t.me/<bot>?start=CODE` link.                                                    |
+| `TELEGRAM_WEBHOOK_SECRET`      | Shared secret Telegram sends in `X-Telegram-Bot-Api-Secret-Token`.                                                              |
+| `APP_URL`                      | Public base URL for links in push/Telegram (falls back to the Vercel production URL).                                           |
+| `SCAN_TRIGGER_SECRET`          | Bearer secret for `/api/cron/scan`; the same value is the GitHub Actions repo secret `SCAN_TRIGGER_SECRET`. Mark **sensitive**. |
+| `FAST_SCAN_STANDARD_STALE_MIN` | Optional. Standard-tier stale window in minutes, clamped to 30–45. Default 40. Hot tier stays at 5 minutes.                     |
 
 Generate VAPID keys once with `npx web-push generate-vapid-keys` and store them in Vercel
 (Production + Preview). Never commit them.

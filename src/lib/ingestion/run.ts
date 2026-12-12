@@ -234,6 +234,11 @@ export interface IngestAllOptions {
    * counted as `fresh`. The fast scan uses it so it doesn't re-read boards the daily run just did.
    */
   staleAfterMs?: number;
+  /**
+   * When set, only these companies are considered. An empty list scans nothing (it does not mean
+   * "every company") so a tier with no due boards cannot fall through to the full catalog.
+   */
+  companyIds?: string[];
 }
 
 export interface IngestAllResult {
@@ -288,6 +293,9 @@ const PROVIDER_LANES: Partial<Record<AtsProvider, number>> = { WORKDAY: 4 };
  * of one provider run one at a time with a polite delay, stalest first.
  */
 export async function ingestAllDetailed(options: IngestAllOptions = {}): Promise<IngestAllResult> {
+  if (options.companyIds && options.companyIds.length === 0) {
+    return { results: [], skipped: 0, skippedByProvider: {}, fresh: 0 };
+  }
   const started = Date.now();
   if (options.syncSources !== false) {
     await syncSources();
@@ -298,6 +306,7 @@ export async function ingestAllDetailed(options: IngestAllOptions = {}): Promise
       syncMode: "AUTO",
       atsProvider: options.providers?.length ? { in: options.providers } : { not: "MANUAL" },
       atsBoardId: { not: null },
+      ...(options.companyIds ? { id: { in: options.companyIds } } : {}),
     },
     select: { id: true, atsProvider: true, lastSyncedAt: true, syncFailures: true },
     orderBy: { lastSyncedAt: { sort: "asc", nulls: "first" } },

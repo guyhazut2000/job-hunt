@@ -29,9 +29,12 @@ times out (20 s, Workday 25 s) and retries only 429 / 5xx / network errors with 
 `Retry-After`. Error messages contain only the board label and HTTP status, never the URL.
 
 The daily cron is split into provider groups (`vercel.json`: Greenhouse/Lever/Ashby, then
-Comeet/Workable/SmartRecruiters/Recruitee, then Workday twice) so each run fits the function limit;
+Comeet/Workable/SmartRecruiters/Recruitee, then Workday twice, then
+Eightfold/Oracle HCM/Jibe/Amazon/SuccessFactors) so each run fits the function limit;
 each run has a 230 s budget, works stalest-company-first, and defers whatever does not fit to the
-next run. Boards of one provider run one at a time, except Workday, where every tenant is its own
+next run. The 5-minute fast scan does not call the Workday or
+Eightfold/Oracle/Jibe/Amazon/SuccessFactors groups; those stay on this daily schedule
+([notifications.md](notifications.md#fast-scan)). Boards of one provider run one at a time, except Workday, where every tenant is its own
 host and four tenants run side by side (each still paced per host). For Workday and SmartRecruiters the list call only refreshes known postings; the
 description is fetched for at most 60 new postings per company per run.
 

@@ -1,7 +1,19 @@
-# Fast scan (docs/notifications.md#fast-scan): every 15 min during the day (Israel time), ask the
-# app to refresh its stalest job boards for ~45 s and send alerts for new jobs right away.
-# Vercel Hobby crons run at most once a day, so GitHub's free scheduler does the ticking.
+# Fast scan (docs/notifications.md#fast-scan).
+#
+# Primary schedule is an external HTTP cron every 5 minutes during the day, so followed companies
+# and other hot boards are picked up within 5–10 minutes. GitHub's scheduler is the fallback
+# (and the manual "Run workflow" button). It can lag by several minutes, so it stays at */15.
 # The runner only sends one authenticated HTTP request; it never touches the database.
+#
+# External cron (cron-job.org, or any HTTPS scheduler), daytime UTC, same window as this workflow:
+#   POST https://job-hunt-nine-orcin.vercel.app/api/cron/scan
+#   Authorization: Bearer $SCAN_TRIGGER_SECRET
+#   Schedule: */5 5-19 * * *
+#   Optional query: ?tier=all (default; hot boards first, then standard) or ?tier=hot
+# Upstash QStash publishes to that URL. QStash reserves Authorization for its own signature, so set
+#   Upstash-Forward-Authorization: Bearer $SCAN_TRIGGER_SECRET
+# which QStash delivers to the app as Authorization. CRON_SECRET is accepted as well.
+# Heavy providers (Workday, Oracle HCM, SuccessFactors, Eightfold, Jibe, Amazon) are not scanned here.
 name: Fast scan
 
 on:
