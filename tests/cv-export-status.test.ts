@@ -28,8 +28,10 @@ describe("CV export outcome (#95)", () => {
     expect(shouldTranslate("he", "en", true)).toBe(false);
   });
   it("has every message in Hebrew and English", () => {
-    for (const l of ["he", "en"] as const)
+    for (const l of ["he", "en"] as const) {
       for (const k of ["translateLimited", "translateFailed", "exportFailed", "exportSignedOut", "exportDone"] as const)
         expect(cvTemplateStrings(l).editor[k]).toBeTruthy();
+      expect(cvTemplateStrings(l).editor.pageAdvisory).toBeTruthy();
+    }
   });
 });

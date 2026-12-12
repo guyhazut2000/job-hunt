@@ -1,7 +1,8 @@
 /**
  * Mandatory CV standard — server side. Runs the rules + the real-PDF one-page check for the
  * user's chosen template and written language, caches the verdict on Profile.cvStandard (keyed
- * by a content hash) and exposes the gate used by export, tailoring, APPLIED and onboarding.
+ * by a content hash). Export, tailoring and print still use it for content rules. A one-page
+ * miss does not block those, and marking an application sent never calls it.
  */
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -136,8 +137,8 @@ export async function requireCvStandard(userId: string): Promise<{ ok: boolean; 
   const i = await inputs(userId);
   if (i.stored && i.stored.hash === i.hash) return { ok: i.stored.passed, stored: i.stored };
   const c = await checkCvStandard(userId);
-  // If our own page check is broken, don't lock the user out of export/applying: the content rules
-  // still apply, and the exported PDF is fitted again by the export route itself.
+  // If our own page check is broken, don't lock the user out: the content rules still apply,
+  // and a long PDF is an advisory on export rather than a redirect.
   return { ok: c.fitError ? c.report.contentPassed : c.stored.passed, stored: c.stored };
 }
 

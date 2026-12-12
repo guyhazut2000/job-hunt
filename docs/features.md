@@ -60,11 +60,15 @@ menu. See [navigation.md](navigation.md). The user-facing entry is `nav-hubs`.
 
 Some features are blocked until the user's CV meets the standard in
 [`src/lib/cv-standard`](../src/lib/cv-standard) (research: [`docs/cv-best-practices.md`](cv-best-practices.md)).
-`requireCvStandard(userId)` must pass before: CV export (PDF/DOCX), generating a tailored CV, printing a
-tailored CV, moving an application to APPLIED in the tracker, and finishing onboarding. A failing check
-redirects to `/cv/standard?from=<export|tailor|print|applied|onboarding>`. New features that send a CV
-outward must call the same gate. Blocking rules and warnings are listed in `RULE_IDS` / `evaluateStandard`
-in `src/lib/cv-standard/rules.ts`; the one-page check renders the real PDF (`fit.ts`).
+`requireCvStandard(userId)` must pass before finishing onboarding, and before CV export, generating a
+tailored CV, or printing one — except when the only miss is length. A one-page miss does not redirect:
+the file still downloads and the response sets `X-Cv-Page-Advisory`. Marking a job applied («הגשתי»),
+moving a card to הוגש, recording a hand-entered submission, and sending an already-uploaded CV are never
+gated. A failing content check redirects to `/cv/standard?from=<export|tailor|print|onboarding>`.
+New features that send the _generated template_ outward should call `blocksForCvStandard` (not a raw
+`requireCvStandard().ok`, which is false for length alone). Blocking rules and warnings are listed in
+`RULE_IDS` / `evaluateStandard` in `src/lib/cv-standard/rules.ts`; the one-page check renders the real PDF
+(`fit.ts`).
 If that render fails (e.g. a font missing in the Vercel bundle), the check degrades: `fitError` is set,
 the meter shows an error state, the verdict is not cached and the gate falls back to the content rules.
 Anything the PDF renderer loads dynamically must be listed in `outputFileTracingIncludes["/**"]` in

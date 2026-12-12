@@ -6,7 +6,6 @@
 import type { ApplyDelivery, ApplyDraftStatus, Prisma, Profile, Seniority, WorkMode } from "@prisma/client";
 import { guardedLLM } from "@/lib/ai";
 import { AiLimitError } from "@/lib/ai/errors";
-import { requireCvStandard } from "@/lib/cv-standard/server";
 import { db } from "@/lib/db";
 import { MAX_DOCUMENT_BYTES } from "@/lib/documents/constants";
 import { defaultSelection, sanitizeSelection, type AttachableDocument } from "@/lib/documents/picker";
@@ -433,25 +432,20 @@ export async function prepareDraft(userId: string, jobId: string): Promise<{ id:
       dailyCap: settings.dailyCap,
     })
   ) {
-    const sendingCv = fields.some((f) => f.kind === "file" && f.transmit && f.value.startsWith("cv:"));
-    if (sendingCv && !(await requireCvStandard(userId)).ok) {
-      error = "cv";
+    const posted = await postPacket({
+      userId,
+      platform: classified.platform,
+      boardId: job.company.atsBoardId ?? "",
+      externalId: job.externalId,
+      fields,
+    });
+    if (posted.ok) {
+      status = "SUBMITTED";
+      externalId = posted.id ?? null;
+      submittedAt = new Date();
     } else {
-      const posted = await postPacket({
-        userId,
-        platform: classified.platform,
-        boardId: job.company.atsBoardId ?? "",
-        externalId: job.externalId,
-        fields,
-      });
-      if (posted.ok) {
-        status = "SUBMITTED";
-        externalId = posted.id ?? null;
-        submittedAt = new Date();
-      } else {
-        status = "FAILED";
-        error = posted.error;
-      }
+      status = "FAILED";
+      error = posted.error;
     }
   }
 
@@ -500,7 +494,7 @@ export type ApproveResult =
   | { ok: true; delivery: "api" | "handoff"; url: string; already?: boolean }
   | {
       ok: false;
-      error: RuleCode | "needs_input" | "confirm_flags" | "cv" | "manual" | "notfound" | "failed";
+      error: RuleCode | "needs_input" | "confirm_flags" | "manual" | "notfound" | "failed";
       detail?: string;
     };
 
@@ -557,11 +551,6 @@ export async function approveDraft(
 
   const canApi = draft.delivery === "API" && draft.formMode === "ats" && !apiBlocked(fields);
   if (canApi) {
-    const sendingCv = fields.some((f) => f.kind === "file" && f.transmit && f.value.startsWith("cv:"));
-    if (sendingCv && !(await requireCvStandard(userId)).ok) {
-      await persist({});
-      return { ok: false, error: "cv" };
-    }
     const posted = await postPacket({
       userId,
       platform: draft.platform,

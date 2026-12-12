@@ -58,7 +58,8 @@ so the tracker does not count a company-site visit as a sent application. The qu
 "נשמר · להשלמה באתר".
 
 Documents go through `getAttachableDocuments` and `<DocumentPicker>` (`sanitizeSelection` on save).
-An API post that includes a profile CV calls `requireCvStandard` first.
+An uploaded CV (`cv:<id>`) is sent as the file the user already stored. The one-page check on the
+generated template does not stop the post.
 
 ## Answers
 

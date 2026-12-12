@@ -35,12 +35,13 @@ describe("APPLIED gate (#94)", () => {
     st.updates = 0;
     st.prev = { status: "SAVED", statusChangedAt: new Date() };
   });
-  it("blocks SAVED → APPLIED when the CV fails the standard", async () => {
-    expect(await updateApplicationStatus("a1", "APPLIED")).toEqual({ blocked: "cv" });
-    expect(st.updates).toBe(0);
+  it("records SAVED → APPLIED even when the CV fails the one-page standard", async () => {
+    expect(await updateApplicationStatus("a1", "APPLIED")).toBeUndefined();
+    expect(st.updates).toBe(1);
   });
-  it("blocks skipping straight to INTERVIEW too", async () => {
-    expect(await updateApplicationStatus("a1", "INTERVIEW")).toEqual({ blocked: "cv" });
+  it("records a jump to INTERVIEW even when no tailored CV exists and the standard fails", async () => {
+    expect(await updateApplicationStatus("a1", "INTERVIEW")).toBeUndefined();
+    expect(st.updates).toBe(1);
   });
   it("allows REJECTED and moves of already-sent applications", async () => {
     await updateApplicationStatus("a1", "REJECTED");

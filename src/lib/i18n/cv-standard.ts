@@ -108,11 +108,11 @@ const enRules: RuleText = {
 const he = {
   kicker: "תקן קורות חיים",
   title: "קורות חיים חובה",
-  lead: "קורות החיים הם הכניסה הראשונה. לפני ייצוא, התאמה למשרה או סימון ״נשלח״ — הם חייבים לעמוד בתקן: עמוד אחד, כל כללי החובה. ההמלצות מבוססות מחקר (מקורות בתחתית).",
+  lead: "קורות החיים הם הכניסה הראשונה. התקן (עמוד אחד, כל כללי החובה) נשאר ההמלצה לייצוא התבנית. אם הבעיה היחידה היא אורך, ההורדה ממשיכה עם הערה. סימון «הגשתי» והקובץ שכבר הועלה לא נחסמים. ההמלצות מבוססות מחקר (מקורות בתחתית).",
   from: {
     export: "כדי לייצא, קורות החיים צריכים לעמוד בתקן. נשארו כמה תיקונים.",
     tailor: "התאמה למשרה נבנית מקורות החיים הבסיסיים — קודם הם צריכים לעמוד בתקן.",
-    applied: "לפני שמסמנים מועמדות כ״נשלחה״, קורות החיים צריכים לעמוד בתקן.",
+    applied: "סימון «הגשתי» לא דורש את התקן. כאן מתקנים את הגרסה בתבנית לפני ייצוא.",
     onboarding: "כמעט סיימנו. ההרשמה מסתיימת כשקורות החיים עומדים בתקן.",
     print: "כדי להדפיס, קורות החיים צריכים לעמוד בתקן.",
   },
@@ -229,13 +229,9 @@ const he = {
   backToApps: "חזרה למועמדויות",
   sources: "על מה זה מבוסס",
   banner: {
-    text: "קורות החיים עוד לא עומדים בתקן ({n} תיקוני חובה). בלי זה אי אפשר לייצא, להתאים למשרה או לסמן ״נשלח״.",
-    unknown: "צריך לבדוק שקורות החיים עומדים בתקן (עמוד אחד, כללי חובה) לפני ייצוא או שליחה.",
+    text: "קורות החיים עוד לא עומדים בתקן ({n} תיקוני חובה). «הגשתי» והקובץ שהעלית לא נחסמים.",
+    unknown: "אפשר לסמן «הגשתי» גם לפני בדיקת התקן. אם הגרסה בתבנית ארוכה מעמוד, ההורדה ממשיכה עם הערה.",
     cta: "להשלמה",
-  },
-  kanbanGate: {
-    text: "לפני סימון כ״נשלח״ צריך קורות חיים שעומדים בתקן (עמוד אחד, כל כללי החובה).",
-    cta: "להשלמת קורות החיים",
   },
   onboarding: {
     title: "תקן קורות חיים",
@@ -263,11 +259,11 @@ type Strings = typeof he;
 const en: Strings = {
   kicker: "CV standard",
   title: "Mandatory CV",
-  lead: "Your CV is the first impression. Before exporting, tailoring or marking an application sent, it must meet the standard: one page, every required rule. Based on research (sources below).",
+  lead: "Your CV is the first impression. The standard (one page, every required rule) is still the guide for the template export. If length is the only miss, the download continues with a note. Marking applied and the file you already uploaded are not blocked. Based on research (sources below).",
   from: {
     export: "To export, your CV needs to meet the standard. A few fixes left.",
     tailor: "Tailored CVs are built from your base CV — it needs to meet the standard first.",
-    applied: "Before marking an application as sent, your CV needs to meet the standard.",
+    applied: "Marking applied does not require the standard. This page fixes the template version before export.",
     onboarding: "Almost done. Sign-up completes once your CV meets the standard.",
     print: "To print, your CV needs to meet the standard.",
   },
@@ -385,13 +381,10 @@ const en: Strings = {
   backToApps: "Back to applications",
   sources: "What this is based on",
   banner: {
-    text: "Your CV doesn't meet the standard yet ({n} required fixes). Until it does you can't export, tailor or mark applications sent.",
-    unknown: "Check that your CV meets the standard (one page, required rules) before exporting or applying.",
+    text: "Your CV doesn't meet the standard yet ({n} required fixes). Marking applied and the file you uploaded are not blocked.",
+    unknown:
+      "You can mark applied before the standard check. If the template version is longer than one page, the download continues with a note.",
     cta: "Fix it",
-  },
-  kanbanGate: {
-    text: "Before marking “sent”, your CV must meet the standard (one page, every required rule).",
-    cta: "Complete your CV",
   },
   onboarding: {
     title: "CV standard",
