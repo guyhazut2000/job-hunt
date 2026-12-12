@@ -57,7 +57,7 @@ export function DraftForm({
           {s.rules[b]}
         </p>
       ))}
-      {state && !state.ok && state.error !== "cv" && (
+      {state && !state.ok && (
         <p role="alert" className="text-destructive text-sm font-semibold">
           {state.error === "failed"
             ? s.failed

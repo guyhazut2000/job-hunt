@@ -14,8 +14,6 @@ export function ManualApplicationForm({
   appliedLabel,
   addLabel,
   invalid,
-  cvText,
-  cvCta,
   added,
 }: {
   titleLabel: string;
@@ -27,8 +25,6 @@ export function ManualApplicationForm({
   appliedLabel: string;
   addLabel: string;
   invalid: string;
-  cvText: string;
-  cvCta: string;
   added: string;
 }) {
   const [state, action, pending] = useActionState<ManualAppState, FormData>(addManualApplication, undefined);
@@ -76,14 +72,6 @@ export function ManualApplicationForm({
       <p aria-live="polite" className="text-sm sm:col-span-2 lg:col-span-5">
         {state?.ok && <span className="text-fit font-semibold">{added}</span>}
         {state?.error === "invalid" && <span className="text-destructive">{invalid}</span>}
-        {state?.error === "cv" && (
-          <span role="alert" className="flex flex-wrap items-center gap-2" data-testid="manual-cv-gate">
-            <span>{cvText}</span>
-            <a href="/cv/standard?from=applied" className="text-primary font-semibold underline">
-              {cvCta}
-            </a>
-          </span>
-        )}
       </p>
     </form>
   );

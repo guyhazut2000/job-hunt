@@ -7,6 +7,7 @@ import { shouldTranslate } from "@/lib/cv-templates/export-status";
 import { translateContent } from "@/lib/cv-templates/translate";
 import { fitCvPdf } from "@/lib/cv-standard/fit";
 import { requireCvStandard, standardUrl } from "@/lib/cv-standard/server";
+import { blocksForCvStandard, pageAdvisoryHeader } from "@/lib/applications/cv-choice";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,8 +26,8 @@ const asciiName = (s: string) =>
  * GET /api/cv/export?template=hitech&lang=he&format=pdf|docx[&tailored=<id>][&demo=1]
  * Owner-only. Content from the profile (or a tailored CV), layout from CvLayout.
  * Response headers: X-Cv-Translation = translated | none | off | limited | error.
- * Mandatory CV standard (#94): a real CV exports only when every blocking rule passes and the
- * rendered PDF is one page (auto-tightened); otherwise 303 → the guided editor. Demo stays open.
+ * Mandatory CV standard (#94): a real CV exports when the content rules pass. A file longer than
+ * one page still downloads; the response carries X-Cv-Page-Advisory. Demo stays open.
  */
 export async function GET(req: Request) {
   const session = await auth();
@@ -51,14 +52,14 @@ export async function GET(req: Request) {
   const blocked = (q = "") => Response.redirect(new URL(standardUrl("export") + q, url.origin), 303);
   if (!demo) {
     const gate = await requireCvStandard(userId);
-    if (!gate.ok) return blocked();
+    if (blocksForCvStandard(gate)) return blocked();
   }
   const layout = await loadLayout(userId, template, content);
-  // One page for this exact template + language (translation can change the length).
+  // Length for this exact template + language (translation can change it). Over one page is advisory.
   const fit = await fitCvPdf({ content, layout, tpl, lang });
-  if (!demo && !fit.fits) return blocked(`&template=${template}&lang=${lang}`);
   const buf =
     format === "pdf" ? fit.buffer : await renderCvDocx({ content, layout, tpl, lang, densityLevel: fit.level });
+  const pageAdvisory = pageAdvisoryHeader(fit.pages, demo);
 
   const base = `${asciiName(content.name)}-${template}-${lang}`;
   const display = `${content.name || "CV"} – ${template} (${lang}).${format}`;
@@ -73,6 +74,7 @@ export async function GET(req: Request) {
       "X-Content-Type-Options": "nosniff",
       "X-Cv-Translation": translation,
       "X-Cv-Density": String(fit.level),
+      ...(pageAdvisory ? { "X-Cv-Page-Advisory": pageAdvisory } : {}),
     },
   });
 }

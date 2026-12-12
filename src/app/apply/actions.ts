@@ -2,7 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { standardUrl } from "@/lib/cv-standard/server";
 import { requireUser } from "@/lib/session";
 import { editsFromForm, readStoredFields } from "@/lib/auto-apply/fields";
 import {
@@ -41,7 +40,6 @@ export async function approveApply(_prev: ApproveResult | null, formData: FormDa
     confirmFlags: formData.get("confirmFlags") === "on",
     override: formData.get("ruleOverride") === "on",
   });
-  if (!result.ok && result.error === "cv") redirect(standardUrl("applied"));
   revalidatePath("/apply");
   revalidatePath(`/jobs/${row.jobId}/apply`);
   revalidatePath("/dashboard");

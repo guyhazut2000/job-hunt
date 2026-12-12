@@ -128,11 +128,13 @@ export function TemplateEditor(p: TemplateEditorProps) {
   const other = !p.demo && lang !== p.written;
   const [exporting, setExporting] = useState<"pdf" | "docx" | null>(null);
   const [exportMsg, setExportMsg] = useState<{ kind: ExportOutcome; to: CvLang } | null>(null);
+  const [pageNote, setPageNote] = useState(false);
   const download = async (f: "pdf" | "docx", ev: React.MouseEvent<HTMLAnchorElement>) => {
     ev.preventDefault();
     if (exporting) return;
     setExporting(f);
     setExportMsg(null);
+    setPageNote(false);
     const to = lang;
     try {
       const res = await fetch(exportHref(f), { credentials: "same-origin" });
@@ -146,6 +148,7 @@ export function TemplateEditor(p: TemplateEditorProps) {
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        setPageNote(!!res.headers.get("X-Cv-Page-Advisory"));
       }
       setExportMsg({ kind, to });
     } catch {
@@ -354,6 +357,11 @@ export function TemplateEditor(p: TemplateEditorProps) {
               ? fmt(e[exportMsg.kind === "done" ? "exportDone" : exportMsg.kind], { to: langName(exportMsg.to) })
               : ""}
           </p>
+          {pageNote ? (
+            <p role="status" data-testid="cv-export-page-note" className="text-muted-foreground text-sm">
+              {e.pageAdvisory}
+            </p>
+          ) : null}
           <ScaledSheet label={`${e.preview}: ${t.templates[template].name}`}>
             <CvPreview content={content} layout={layout} tpl={tpl} lang={lang} />
           </ScaledSheet>

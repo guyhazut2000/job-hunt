@@ -2,7 +2,6 @@
 
 import { after } from "next/server";
 import bcrypt from "bcryptjs";
-import { requireCvStandard } from "@/lib/cv-standard/server";
 import { AuthError } from "next-auth";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
@@ -105,13 +104,7 @@ export async function saveJob(jobId: string) {
 
 const STATUSES: ApplicationStatus[] = ["SAVED", "APPLIED", "SCREENING", "INTERVIEW", "OFFER", "REJECTED"];
 
-const sendsCv = (from: ApplicationStatus, to: ApplicationStatus) =>
-  from === "SAVED" && to !== "SAVED" && to !== "REJECTED";
-
-export async function updateApplicationStatus(
-  id: string,
-  status: ApplicationStatus,
-): Promise<{ blocked?: "cv" } | void> {
+export async function updateApplicationStatus(id: string, status: ApplicationStatus): Promise<void> {
   const user = await requireUser();
   if (!STATUSES.includes(status)) throw new Error("Invalid status");
   const prev = await db.application.findFirst({
@@ -119,9 +112,7 @@ export async function updateApplicationStatus(
     select: { status: true, statusChangedAt: true },
   });
   if (!prev) return;
-  // Mandatory CV standard (#94): a manual "sent" (SAVED → APPLIED, or straight to a later stage)
-  // needs a CV that meets it. Email-detected applications are not gated (the CV already went out).
-  if (sendsCv(prev.status, status) && !(await requireCvStandard(user.id)).ok) return { blocked: "cv" };
+  // Recording a status (including SAVED → APPLIED) is never blocked by CV length or a missing tailored CV.
   await db.application.updateMany({
     where: { id, userId: user.id },
     data: { status, statusChangedAt: new Date(), ...(status === "APPLIED" ? { appliedAt: new Date() } : {}) },
@@ -153,7 +144,7 @@ const manualSchema = z.object({
   url: z.union([z.literal(""), z.string().url().max(500)]).optional(),
 });
 
-export type ManualAppState = { error?: "invalid" | "cv"; ok?: boolean } | undefined;
+export type ManualAppState = { error?: "invalid"; ok?: boolean } | undefined;
 
 async function catalogJobId(company: string, title: string, url: string | null): Promise<string | null> {
   if (url) {
@@ -203,9 +194,6 @@ export async function addManualApplication(_: ManualAppState, formData: FormData
   const existing = existingHit
     ? await db.application.findFirst({ where: { id: existingHit.app.id, userId: user.id } })
     : null;
-  const becomesSent = target !== "SAVED" && (!existing || sendsCv(existing.status, target));
-  if (becomesSent && !(await requireCvStandard(user.id)).ok) return { error: "cv" };
-
   if (existing) {
     const forward = target === "SAVED" ? null : nextStatus(existing.status, target);
     const data: { url?: string; status?: ApplicationStatus; statusChangedAt?: Date; appliedAt?: Date } = {};
@@ -271,14 +259,14 @@ export async function addManualApplication(_: ManualAppState, formData: FormData
   return { ok: true };
 }
 
-/** One click on a listing: the job is on the tracker as submitted. Already-applied rows stay as they are. */
-export async function markJobApplied(jobId: string): Promise<{ blocked?: "cv" } | void> {
+/** One click on a listing: the job is on the tracker as submitted. Already-applied rows stay as they are.
+ * Never blocked by a one-page check, a CV-length warning, or a missing tailored CV. */
+export async function markJobApplied(jobId: string): Promise<void> {
   const user = await requireUser();
   const job = await db.job.findUnique({ where: { id: jobId }, include: { company: { select: { name: true } } } });
   if (!job) return;
   const existing = await db.application.findUnique({ where: { userId_jobId: { userId: user.id, jobId } } });
   if (existing && isAppliedStatus(existing.status)) return;
-  if (!(await requireCvStandard(user.id)).ok) return { blocked: "cv" };
   const now = new Date();
   if (existing) {
     await db.application.update({

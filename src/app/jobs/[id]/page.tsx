@@ -20,6 +20,7 @@ import { SalarySection } from "@/components/salary/SalarySection";
 import { HiringProcessSection } from "@/components/hiring/HiringProcessSection";
 import { JobPrepLinks } from "@/components/JobPrepLinks";
 import { MarkAppliedButton } from "@/components/applications/MarkAppliedButton";
+import { CvModeChoice } from "@/components/applications/CvModeChoice";
 import { SaveJobButton } from "@/components/SaveJobButton";
 import { Button } from "@/components/ui/button";
 import { track } from "@/lib/analytics";
@@ -32,7 +33,7 @@ import { linkedinLinkFor, needsLinkedinCheck } from "@/lib/linkedin/jobs";
 import { resolveLinkedinJob } from "@/lib/linkedin/resolve";
 import { MatchReasons } from "@/components/profile/MatchReasons";
 import { autoApplyStrings } from "@/lib/i18n/auto-apply";
-import { cvStandardStrings } from "@/lib/i18n/cv-standard";
+import { cachedPageCount } from "@/lib/applications/cv-choice";
 import { isAppliedStatus } from "@/lib/jobs/filters";
 import { hasScorableProfile, scoreMatch, toCandidate } from "@/lib/profile/score";
 
@@ -100,12 +101,22 @@ export default async function JobPage({
   ]);
   if (!job) notFound();
   const userId = session?.user?.id;
-  const [profile, application] = userId
+  const [profile, application, uploadedCv, tailoredCv] = userId
     ? await Promise.all([
         db.profile.findUnique({ where: { userId } }),
         db.application.findUnique({ where: { userId_jobId: { userId, jobId: id } } }),
+        db.resume.findFirst({
+          where: { userId, file: { isNot: null } },
+          orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
+          select: { fileName: true, label: true },
+        }),
+        db.tailoredCv.findFirst({
+          where: { userId, jobId: id },
+          orderBy: { createdAt: "desc" },
+          select: { id: true },
+        }),
       ])
-    : [null, null];
+    : [null, null, null, null];
   const match = hasScorableProfile(profile) ? scoreMatch(toCandidate(profile), job) : null;
   track("job_view", { jobId: id, source: job.source });
 
@@ -129,7 +140,6 @@ export default async function JobPage({
   );
 
   const applyCopy = autoApplyStrings(locale);
-  const cvGate = cvStandardStrings(locale).kanbanGate;
   const applied = !!application && isAppliedStatus(application.status);
   const viaEmail = !!application && (application.source === "EMAIL" || !!application.emailMessageId);
   const applyButton = (placement: "page" | "bar") => (
@@ -155,8 +165,16 @@ export default async function JobPage({
       applied={applied}
       label={t.jobs.markApplied}
       doneLabel={t.jobs.markedApplied}
-      cvText={cvGate.text}
-      cvCta={cvGate.cta}
+    />
+  );
+  const cvChoice = userId && (
+    <CvModeChoice
+      jobId={job.id}
+      hasUploadedCv={!!uploadedCv}
+      uploadedName={uploadedCv?.label || uploadedCv?.fileName || null}
+      tailoredId={tailoredCv?.id ?? null}
+      pageCount={cachedPageCount(profile?.cvStandard)}
+      strings={t.jobs}
     />
   );
   const prepareForm = () => (
@@ -269,6 +287,7 @@ export default async function JobPage({
             )}
             {/* mobile: the action bar keeps only the primary apply button */}
             <div className="flex flex-col gap-2 pt-1 sm:max-w-sm lg:hidden">
+              {cvChoice}
               {appliedNotice}
               {markApplied}
               {prepareForm()}
@@ -338,6 +357,7 @@ export default async function JobPage({
           className="scroll-thin sticky top-[calc(var(--header-h)+1rem)] -mx-1 hidden max-h-[calc(100dvh-var(--header-h)-2rem)] flex-col gap-4 self-start overflow-y-auto px-1 pb-1 lg:flex"
         >
           <div className="bg-card flex flex-col gap-2 rounded-lg border p-4">
+            {cvChoice}
             {appliedNotice}
             {applyButton("page")}
             {markApplied}
@@ -365,8 +385,6 @@ export default async function JobPage({
             applied={applied}
             label={t.jobs.markApplied}
             doneLabel={t.jobs.markedApplied}
-            cvText={cvGate.text}
-            cvCta={cvGate.cta}
             compact
           />
         )}

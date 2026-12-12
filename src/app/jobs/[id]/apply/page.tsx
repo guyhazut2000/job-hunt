@@ -2,14 +2,16 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowRight, ExternalLink } from "lucide-react";
 import { prepareApply } from "@/app/apply/actions";
+import { CvModeChoice } from "@/components/applications/CvModeChoice";
 import { DraftForm } from "@/components/auto-apply/DraftForm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
 import { documentStrings } from "@/lib/i18n/documents";
-import { getLocale } from "@/lib/i18n";
+import { getDictionary } from "@/lib/i18n";
 import { autoApplyStrings, fillApply } from "@/lib/i18n/auto-apply";
 import { localizedTitle } from "@/lib/i18n/titles";
+import { cachedPageCount } from "@/lib/applications/cv-choice";
 import { hasValue } from "@/lib/auto-apply/types";
 import { loadDraft } from "@/lib/auto-apply/server";
 import { requireUser } from "@/lib/session";
@@ -20,9 +22,32 @@ export const generateMetadata = localizedTitle("applyDraft");
 export default async function PrepareApplicationPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const user = await requireUser(`/jobs/${id}/apply`);
-  const locale = await getLocale();
+  const { locale, t } = await getDictionary();
   const s = autoApplyStrings(locale);
-  const loaded = await loadDraft(user.id, id);
+  const [loaded, uploaded, tailored, profile] = await Promise.all([
+    loadDraft(user.id, id),
+    db.resume.findFirst({
+      where: { userId: user.id, file: { isNot: null } },
+      orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
+      select: { fileName: true, label: true },
+    }),
+    db.tailoredCv.findFirst({
+      where: { userId: user.id, jobId: id },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    }),
+    db.profile.findUnique({ where: { userId: user.id }, select: { cvStandard: true } }),
+  ]);
+  const cvChoice = (
+    <CvModeChoice
+      jobId={id}
+      hasUploadedCv={!!uploaded}
+      uploadedName={uploaded?.label || uploaded?.fileName || null}
+      tailoredId={tailored?.id ?? null}
+      pageCount={cachedPageCount(profile?.cvStandard)}
+      strings={t.jobs}
+    />
+  );
 
   if (!loaded) {
     const job = await db.job.findUnique({ where: { id }, include: { company: { select: { name: true } } } });
@@ -38,6 +63,7 @@ export default async function PrepareApplicationPage({ params }: { params: Promi
         </Link>
         <h1 className="text-title font-black">{job.title}</h1>
         <p className="text-muted-foreground">{job.company.name}</p>
+        {cvChoice}
         <form action={prepareApply}>
           <input type="hidden" name="jobId" value={job.id} />
           <Button type="submit" data-testid="prepare-apply">
@@ -85,13 +111,19 @@ export default async function PrepareApplicationPage({ params }: { params: Promi
         </div>
       </header>
 
+      {cvChoice}
+
       {settings.fullyAutomatic && <p className="text-sm">{s.autoOn}</p>}
       {draft.reason === "linkedin" && <p className="text-sm leading-relaxed">{s.linkedin}</p>}
       {draft.reason === "email" && <p className="text-sm leading-relaxed">{s.email}</p>}
       {draft.reason === "unsupported" && <p className="text-sm leading-relaxed">{s.unsupported}</p>}
       {draft.platform === "lever" && <p className="text-sm leading-relaxed">{s.leverNote}</p>}
       {draft.formMode === "packet" && !manual && <p className="text-sm leading-relaxed">{s.packetNote}</p>}
-      {draft.error === "cv" && <p className="text-sm">{s.cvBlocked}</p>}
+      {draft.error === "cv" && (
+        <p role="status" data-testid="apply-cv-advisory" className="text-muted-foreground text-sm">
+          {s.cvAdvisory}
+        </p>
+      )}
       {draft.status === "FAILED" && (
         <p role="alert" className="text-sm">
           {s.failed}

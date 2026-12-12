@@ -35,7 +35,6 @@ import { closingStrings } from "@/lib/i18n/closing";
 import { localizedTitle } from "@/lib/i18n/titles";
 import { applyDayStrings } from "@/lib/i18n/apply-day";
 import { loadApplyDay } from "@/lib/applications/goal-server";
-import { cvStandardStrings } from "@/lib/i18n/cv-standard";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = localizedTitle("dashboard");
@@ -305,8 +304,6 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           addLabel={t.dashboard.add}
           invalid={t.dashboard.manualInvalid}
           added={t.dashboard.manualAdded}
-          cvText={cvStandardStrings(locale).kanbanGate.text}
-          cvCta={cvStandardStrings(locale).kanbanGate.cta}
         />
       </details>
 
