@@ -391,6 +391,11 @@ export function JobsMap({
                     {j.title}
                   </Link>
                   <span className="text-muted-foreground flex min-w-0 shrink items-center gap-1.5 text-xs">
+                    {j.applied && (
+                      <span className="text-fit font-bold" data-testid="map-applied">
+                        {s.applied}
+                      </span>
+                    )}
                     {j.domain && <DomainBadge domain={j.domain} locale={locale} size="sm" className="max-w-[9rem]" />}
                     {j.workMode === "HYBRID" && <span>{workModeLabels.HYBRID}</span>}
                     {j.score !== undefined && (

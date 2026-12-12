@@ -10,6 +10,8 @@ export interface MapJob {
   workMode: WorkMode;
   /** Job domain (תחום) for the badge in the marker panel. */
   domain?: string;
+  /** The signed-in user already submitted this job. */
+  applied?: boolean;
 }
 
 /** One map marker = one company at one place (office override, tech hub, or city). */
@@ -47,7 +49,12 @@ export function jitter(seed: string): { dLat: number; dLng: number } {
  * Group jobs into company×place markers. Remote jobs are excluded (counted); hybrid and on-site
  * jobs are shown at every place they list. Jobs with no known point are counted as unmapped.
  */
-export function buildMarkers(rows: MarkerRow[], locale: "en" | "he", scores?: Map<string, number>) {
+export function buildMarkers(
+  rows: MarkerRow[],
+  locale: "en" | "he",
+  scores?: Map<string, number>,
+  appliedIds?: Set<string>,
+) {
   const markers = new Map<string, MapMarker>();
   let remote = 0;
   let unmapped = 0;
@@ -61,7 +68,14 @@ export function buildMarkers(rows: MarkerRow[], locale: "en" | "he", scores?: Ma
       unmapped++;
       continue;
     }
-    const job: MapJob = { id: r.id, title: r.title, workMode: r.workMode, domain: r.domain, score: scores?.get(r.id) };
+    const job: MapJob = {
+      id: r.id,
+      title: r.title,
+      workMode: r.workMode,
+      domain: r.domain,
+      score: scores?.get(r.id),
+      applied: appliedIds?.has(r.id),
+    };
     for (const p of points) {
       const id = `${r.company.id}|${p.key}`;
       let m = markers.get(id);

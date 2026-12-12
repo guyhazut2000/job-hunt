@@ -93,8 +93,107 @@ export function titleSimilarity(a: string, b: string): number {
   return Math.max(dice(x, y), 0.5 * jaccard + 0.5 * contain * 0.9);
 }
 
-export type CompanyLike = { id: string; name: string; slug?: string | null; website?: string | null };
-export type JobLike = { id: string; title: string; companyId: string; isActive?: boolean };
+export type CompanyLike = {
+  id: string;
+  name: string;
+  slug?: string | null;
+  website?: string | null;
+  /** Hebrew display name and extra spellings, so a Hebrew email can match an English company row. */
+  nameHe?: string | null;
+  aliases?: string[] | null;
+};
+export type JobLike = {
+  id: string;
+  title: string;
+  companyId: string;
+  isActive?: boolean;
+  externalId?: string | null;
+  applyUrl?: string | null;
+};
+
+/** Host labels that identify an ATS, a job board, or a mailbox — not the employer. */
+const GENERIC_HOST_LABELS = new Set([
+  "greenhouse",
+  "lever",
+  "comeet",
+  "linkedin",
+  "workable",
+  "ashby",
+  "ashbyhq",
+  "workday",
+  "myworkday",
+  "smartrecruiters",
+  "recruitee",
+  "gmail",
+  "google",
+  "googlemail",
+  "outlook",
+  "office",
+  "microsoft",
+  "hotmail",
+  "yahoo",
+  "walla",
+  "indeed",
+  "glassdoor",
+  "jobvite",
+  "icims",
+  "bamboohr",
+  "teamtailor",
+  "mail",
+]);
+
+/** Employer host label ("jobs.wix.com" → "wix"). Null for ATS, webmail, and job-board hosts. */
+export function careerHostLabel(url: string | null | undefined): string | null {
+  const label = hostLabel(url);
+  if (!label || label.length < 3 || GENERIC_HOST_LABELS.has(label)) return null;
+  return label;
+}
+
+/** Host + path, lowercased, without query or trailing slash. Null when the URL doesn't parse. */
+export function urlKey(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url.includes("://") ? url : `https://${url}`);
+    const host = u.hostname.replace(/^www\d?\./, "").toLowerCase();
+    const path = u.pathname.replace(/\/+$/, "").toLowerCase();
+    const key = `${host}${path}`;
+    return key.length >= 8 ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Requisition ids worth searching for in an email. Short numbers and generic words are skipped. */
+export function distinctiveExternalId(id: string | null | undefined): string | null {
+  if (!id) return null;
+  const t = id.trim();
+  if (t.length < 6 || t.length > 80) return null;
+  if (/^(job|role|apply|board|jobs|opening)$/i.test(t)) return null;
+  if (/^\d+$/.test(t) && t.length < 8) return null;
+  return t.toLowerCase();
+}
+
+/** Whole-token match so "12345678" doesn't fire inside a longer number. */
+export function tokenInText(token: string, text: string): boolean {
+  const esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`, "i").test(text);
+}
+
+export function textScript(s: string): "he" | "lat" | "other" {
+  const he = /[\u0590-\u05FF]/.test(s);
+  const lat = /[A-Za-z]/.test(s);
+  if (he && !lat) return "he";
+  if (lat && !he) return "lat";
+  return "other";
+}
+
+/** True when one string is Hebrew-only and the other is Latin-only (a translated job title). */
+export function crossScript(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const sa = textScript(a);
+  const sb = textScript(b);
+  return (sa === "he" && sb === "lat") || (sa === "lat" && sb === "he");
+}
 
 export function hostLabel(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -116,8 +215,12 @@ export function bestCompany<T extends CompanyLike>(
   let best: { company: T; score: number } | null = null;
   for (const c of companies) {
     let s = 0;
-    if (name)
-      s = Math.max(companySimilarity(name, c.name), c.slug ? companySimilarity(name, c.slug.replace(/-/g, " ")) : 0);
+    if (name) {
+      const names = [c.name, c.slug ? c.slug.replace(/-/g, " ") : null, c.nameHe, ...(c.aliases ?? [])].filter(
+        (n): n is string => !!n,
+      );
+      for (const n of names) s = Math.max(s, companySimilarity(name, n));
+    }
     const label = hostLabel(c.website);
     if (label && senderDomainLabel && label === senderDomainLabel) s = Math.max(s, 0.95);
     if (label && name && normalizeCompany(name).replace(/\s/g, "") === label) s = Math.max(s, 0.95);

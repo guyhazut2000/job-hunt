@@ -46,7 +46,13 @@ frequency (manual / daily / every 6 h), **automatic updates** (on/off, default o
    - Automatic changes trigger one `EMAIL_UPDATE` notification (bell / push / Telegram) per scan and
      appear in the daily digest.
    - Duplicates are recorded as `DUPLICATE`: the same message seen again (unique per
-     user + provider + message) or an application that already exists for the job or company + title.
+     user + provider + message) or an application that already exists. An existing row is recognized
+     by the catalog job, by company plus role, by the posting URL or requisition id in the email, by
+     the employer domain on a link the user saved, or — when the titles are in different scripts and
+     the user tracks only one application at that company — by the company alone. A match updates
+     that row (status moves forward only) and, when empty, stores the job and the source message.
+     It does not create a second application. A confident catalog match for a different role is left
+     as its own application.
 
 ## Privacy
 

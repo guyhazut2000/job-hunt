@@ -16,7 +16,13 @@ import type { CvSuggestion } from "@/lib/ai/types";
 import { track } from "@/lib/analytics";
 import { recordActivity } from "@/lib/activity/record";
 import { db } from "@/lib/db";
-import { logStatusChange } from "@/lib/email/auto-apply";
+import { backfillApplicationLink, loadApps, logStatusChange } from "@/lib/email/auto-apply";
+import { findApplication } from "@/lib/email/analyze";
+import { bestCompany, careerHostLabel } from "@/lib/email/match";
+import { COMPANY_MATCH, nextStatus } from "@/lib/email/score";
+import { parseApplyGoal } from "@/lib/applications/goal";
+import { pickCatalogJob, parseManualStatus, urlVariants } from "@/lib/applications/manual";
+import { isAppliedStatus } from "@/lib/jobs/filters";
 import { getDictionary, LOCALE_COOKIE } from "@/lib/i18n";
 import { aiLimitMessage } from "@/lib/i18n/ai";
 import { SUPPORTED_PROVIDERS } from "@/lib/ingestion/registry";
@@ -138,6 +144,7 @@ export async function removeApplication(id: string) {
   const user = await requireUser();
   await db.application.deleteMany({ where: { id, userId: user.id } });
   revalidatePath("/dashboard");
+  revalidatePath("/jobs");
 }
 
 const manualSchema = z.object({
@@ -146,14 +153,195 @@ const manualSchema = z.object({
   url: z.union([z.literal(""), z.string().url().max(500)]).optional(),
 });
 
-export async function addManualApplication(formData: FormData) {
+export type ManualAppState = { error?: "invalid" | "cv"; ok?: boolean } | undefined;
+
+async function catalogJobId(company: string, title: string, url: string | null): Promise<string | null> {
+  if (url) {
+    const exact = await db.job.findFirst({
+      where: { applyUrl: { in: urlVariants(url) } },
+      select: { id: true },
+    });
+    if (exact) return exact.id;
+  }
+  const companies = await db.company.findMany({
+    select: { id: true, name: true, slug: true, website: true, nameHe: true, aliases: true },
+  });
+  const hit = bestCompany(company, companies);
+  if (!hit || hit.score < COMPANY_MATCH) return null;
+  const jobs = await db.job.findMany({
+    where: { companyId: hit.company.id },
+    select: { id: true, title: true, applyUrl: true },
+    take: 200,
+  });
+  return pickCatalogJob(
+    { company, title, url },
+    jobs.map((j) => ({
+      ...j,
+      company: hit.company.name,
+      nameHe: hit.company.nameHe,
+      aliases: hit.company.aliases,
+    })),
+  );
+}
+
+/** Record a submission the mailbox scan missed, or a job to track before sending. */
+export async function addManualApplication(_: ManualAppState, formData: FormData): Promise<ManualAppState> {
   const user = await requireUser();
   const parsed = manualSchema.safeParse(Object.fromEntries(formData));
-  if (!parsed.success) return;
-  await db.application.create({
-    data: { userId: user.id, title: parsed.data.title, company: parsed.data.company, url: parsed.data.url || null },
+  if (!parsed.success) return { error: "invalid" };
+  const title = parsed.data.title;
+  const company = parsed.data.company;
+  const url = parsed.data.url || null;
+  const target = parseManualStatus(formData.get("status"));
+  const jobId = await catalogJobId(company, title, url);
+  const tracked = await loadApps(user.id);
+  const existingHit = findApplication(tracked, company, title, jobId, {
+    text: url,
+    companyDomainLabel: careerHostLabel(url),
+    job: jobId ? { id: jobId, applyUrl: url } : null,
+  });
+  const existing = existingHit
+    ? await db.application.findFirst({ where: { id: existingHit.app.id, userId: user.id } })
+    : null;
+  const becomesSent = target !== "SAVED" && (!existing || sendsCv(existing.status, target));
+  if (becomesSent && !(await requireCvStandard(user.id)).ok) return { error: "cv" };
+
+  if (existing) {
+    const forward = target === "SAVED" ? null : nextStatus(existing.status, target);
+    const data: { url?: string; status?: ApplicationStatus; statusChangedAt?: Date; appliedAt?: Date } = {};
+    if (url && !existing.url) data.url = url;
+    if (forward) {
+      data.status = forward;
+      data.statusChangedAt = new Date();
+      if (forward === "APPLIED" && !existing.appliedAt) data.appliedAt = new Date();
+    }
+    if (Object.keys(data).length) await db.application.update({ where: { id: existing.id }, data });
+    if (jobId) await backfillApplicationLink(db, user.id, existing.id, { jobId });
+    if (forward) {
+      await logStatusChange(db, {
+        userId: user.id,
+        applicationId: existing.id,
+        from: existing.status,
+        to: forward,
+        source: "MANUAL",
+        prevStatusChangedAt: existing.statusChangedAt,
+      });
+      track("application_status_changed", { status: forward });
+      await recordActivity({
+        type: "application_status",
+        userId: user.id,
+        email: user.email,
+        meta: { status: forward },
+      });
+    }
+  } else {
+    const now = new Date();
+    const created = await db.application.create({
+      data: {
+        userId: user.id,
+        jobId,
+        title,
+        company,
+        url,
+        status: target,
+        appliedAt: target === "APPLIED" ? now : null,
+        statusChangedAt: now,
+        source: "APP",
+      },
+      select: { id: true },
+    });
+    await logStatusChange(db, {
+      userId: user.id,
+      applicationId: created.id,
+      from: null,
+      to: target,
+      source: "MANUAL",
+    });
+    track("application_status_changed", { status: target });
+    await recordActivity({
+      type: "application_status",
+      userId: user.id,
+      email: user.email,
+      meta: { status: target },
+    });
+  }
+  revalidatePath("/dashboard");
+  revalidatePath("/jobs");
+  if (jobId) revalidatePath(`/jobs/${jobId}`);
+  return { ok: true };
+}
+
+/** One click on a listing: the job is on the tracker as submitted. Already-applied rows stay as they are. */
+export async function markJobApplied(jobId: string): Promise<{ blocked?: "cv" } | void> {
+  const user = await requireUser();
+  const job = await db.job.findUnique({ where: { id: jobId }, include: { company: { select: { name: true } } } });
+  if (!job) return;
+  const existing = await db.application.findUnique({ where: { userId_jobId: { userId: user.id, jobId } } });
+  if (existing && isAppliedStatus(existing.status)) return;
+  if (!(await requireCvStandard(user.id)).ok) return { blocked: "cv" };
+  const now = new Date();
+  if (existing) {
+    await db.application.update({
+      where: { id: existing.id },
+      data: { status: "APPLIED", statusChangedAt: now, appliedAt: existing.appliedAt ?? now },
+    });
+    await logStatusChange(db, {
+      userId: user.id,
+      applicationId: existing.id,
+      from: existing.status,
+      to: "APPLIED",
+      source: "MANUAL",
+      prevStatusChangedAt: existing.statusChangedAt,
+    });
+  } else {
+    const created = await db.application.create({
+      data: {
+        userId: user.id,
+        jobId,
+        title: job.title,
+        company: job.company.name,
+        url: job.applyUrl,
+        status: "APPLIED",
+        appliedAt: now,
+        statusChangedAt: now,
+        source: "APP",
+      },
+      select: { id: true },
+    });
+    await logStatusChange(db, {
+      userId: user.id,
+      applicationId: created.id,
+      from: null,
+      to: "APPLIED",
+      source: "MANUAL",
+    });
+  }
+  track("application_status_changed", { status: "APPLIED" });
+  await recordActivity({
+    type: "application_status",
+    userId: user.id,
+    email: user.email,
+    meta: { status: "APPLIED", jobId },
   });
   revalidatePath("/dashboard");
+  revalidatePath("/jobs");
+  revalidatePath(`/jobs/${jobId}`);
+}
+
+export type ApplyGoalState = { error?: "invalid"; ok?: boolean } | undefined;
+
+export async function saveApplyGoal(_: ApplyGoalState, formData: FormData): Promise<ApplyGoalState> {
+  const user = await requireUser();
+  const parsed = parseApplyGoal(String(formData.get("dailyGoal") ?? ""));
+  if ("error" in parsed) return { error: "invalid" };
+  await db.applicationPrefs.upsert({
+    where: { userId: user.id },
+    create: { userId: user.id, dailyGoal: parsed.goal },
+    update: { dailyGoal: parsed.goal },
+  });
+  revalidatePath("/dashboard");
+  revalidatePath("/jobs");
+  return { ok: true };
 }
 
 export async function getCvSuggestions(

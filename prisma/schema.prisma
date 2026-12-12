@@ -151,6 +151,7 @@ model User {
   salaryDataPoints     SalaryDataPoint[]
   rankingPrefs         RankingPrefs?
   outreachPrefs        OutreachPrefs?
+  applicationPrefs     ApplicationPrefs?
   coachReports         CoachReport[]
   homeAssignments      HomeAssignment[]
   referees             Referee[]
@@ -1684,6 +1685,16 @@ model RankingPrefs {
   /// Opt-in: "Personal fit" becomes the default sort on /jobs.
   defaultSort Boolean  @default(false)
   updatedAt   DateTime @updatedAt
+}
+
+/// Daily application goal (Israel time). Null goal = show the count only.
+model ApplicationPrefs {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Submissions per day. Null means the counter is on and no target is set.
+  dailyGoal Int?
+  updatedAt DateTime @updatedAt
 }
 
 /// LinkedIn outreach assistant (#86): daily goal, follow-up delay and the "low-energy day" queue size.

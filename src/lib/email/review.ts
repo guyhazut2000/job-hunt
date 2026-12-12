@@ -30,7 +30,9 @@ export async function getReviewItems(userId: string, locale: string): Promise<Re
   });
   if (!pending.length) return [];
   const [companies, apps] = await Promise.all([
-    db.company.findMany({ select: { id: true, name: true, slug: true, website: true } }),
+    db.company.findMany({
+      select: { id: true, name: true, slug: true, website: true, nameHe: true, aliases: true },
+    }),
     db.application.findMany({
       where: { userId },
       orderBy: { updatedAt: "desc" },

@@ -307,6 +307,48 @@ describe("processMessages (auto-apply)", () => {
     expect(store.tables.emailCandidate).toHaveLength(1);
   });
 
+  it("updates a hand-entered row and stores the catalog job instead of creating another", async () => {
+    seed([
+      appRow({
+        id: "hand",
+        jobId: null,
+        company: "Orion Payments",
+        title: "Senior Frontend Engineer",
+        status: "SAVED",
+        appliedAt: null,
+        url: null,
+        emailMessageId: null,
+      }),
+    ]);
+    const sum = await processMessages(USER, "GMAIL", [E.greenhouse], settings);
+    expect(sum).toMatchObject({ created: 0, updated: 1 });
+    expect(store.tables.application).toHaveLength(1);
+    expect(store.tables.application[0]).toMatchObject({
+      id: "hand",
+      status: "APPLIED",
+      jobId: "j_orion_fe",
+      emailMessageId: E.greenhouse.id,
+    });
+  });
+
+  it("attaches the email to an application already marked applied", async () => {
+    seed([
+      appRow({
+        id: "marked",
+        jobId: "j_orion_fe",
+        company: "Orion Payments",
+        title: "Senior Frontend Engineer",
+        status: "APPLIED",
+        emailMessageId: null,
+      }),
+    ]);
+    const sum = await processMessages(USER, "GMAIL", [E.greenhouse], settings);
+    expect(sum).toMatchObject({ created: 0, updated: 0, duplicates: 1 });
+    expect(store.tables.application).toHaveLength(1);
+    expect(store.tables.application[0].status).toBe("APPLIED");
+    expect(store.tables.application[0].emailMessageId).toBe(E.greenhouse.id);
+  });
+
   it("keeps the review flow below the threshold", async () => {
     const sum = await processMessages(USER, "GMAIL", [vagueRejection], {
       ...settings,

@@ -211,6 +211,102 @@ describe("analyzeMessage", () => {
   it("ignores status updates when the toggle is off", () => {
     expect(analyzeMessage(E.rejection, ctx({ detectStatusUpdates: false }))).toBeNull();
   });
+  it("links a hand-entered application with the same company and role", () => {
+    const apps = [
+      {
+        id: "manual",
+        jobId: null,
+        company: "Orion Payments",
+        title: "Senior Frontend Engineer",
+        status: "APPLIED" as const,
+        url: "https://boards.greenhouse.io/orion/jobs/1",
+      },
+    ];
+    expect(analyzeMessage(E.greenhouse, ctx({ applications: apps }))).toMatchObject({
+      action: "duplicate",
+      applicationId: "manual",
+      matchedJobId: "j_orion_fe",
+    });
+  });
+  it("links a Hebrew confirmation to the one English application at that company", () => {
+    const apps = [
+      {
+        id: "marked",
+        jobId: "j_orion_fe",
+        company: "Orion Payments",
+        title: "Senior Frontend Engineer",
+        status: "APPLIED" as const,
+      },
+    ];
+    const hebrew = {
+      id: "fx-he-orion",
+      from: "Orion Payments <jobs@orionpay.example>",
+      subject: "קיבלנו את מועמדותך",
+      snippet: "תודה, קיבלנו את מועמדותך למשרת מהנדס תוכנה.",
+      date: E.greenhouse.date,
+      body: null,
+    };
+    expect(analyzeMessage(hebrew, ctx({ applications: apps }))).toMatchObject({
+      action: "duplicate",
+      applicationId: "marked",
+    });
+  });
+  it("does not merge a cross-language email when two roles are tracked at the company", () => {
+    const apps = [
+      {
+        id: "fe",
+        jobId: "j_orion_fe",
+        company: "Orion Payments",
+        title: "Senior Frontend Engineer",
+        status: "APPLIED" as const,
+      },
+      {
+        id: "be",
+        jobId: "j_orion_be",
+        company: "Orion Payments",
+        title: "Backend Engineer, Payments",
+        status: "APPLIED" as const,
+      },
+    ];
+    const hebrew = {
+      id: "fx-he-orion-2",
+      from: "Orion Payments <jobs@orionpay.example>",
+      subject: "קיבלנו את מועמדותך",
+      snippet: "קיבלנו את מועמדותך למשרת מהנדס תוכנה.",
+      date: E.greenhouse.date,
+      body: null,
+    };
+    const a = analyzeMessage(hebrew, ctx({ applications: apps }))!;
+    expect(a.applicationId).toBeNull();
+    expect(a.action).toBe("create");
+  });
+  it("links a saved posting URL even when the title does not match", () => {
+    const apps = [
+      {
+        id: "by-url",
+        jobId: null,
+        company: "אוריון",
+        title: "תפקיד אחר",
+        status: "SAVED" as const,
+        url: "https://jobs.orionpay.example/roles/senior-frontend",
+      },
+    ];
+    const mail = {
+      ...E.greenhouse,
+      id: "fx-url",
+      body: "View the posting: https://jobs.orionpay.example/roles/senior-frontend",
+    };
+    expect(analyzeMessage(mail, ctx({ applications: apps }))).toMatchObject({
+      action: "update",
+      applicationId: "by-url",
+      newStatus: "APPLIED",
+    });
+  });
+  it("matches a company by its Hebrew name", () => {
+    expect(
+      bestCompany("אוריון", [{ id: "c1", name: "Orion Payments", nameHe: "אוריון", website: null }], null)?.company.id,
+    ).toBe("c1");
+  });
 });
 
 describe("gmail query", () => {

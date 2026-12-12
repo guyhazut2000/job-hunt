@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { MapPin, Users } from "lucide-react";
-import type { Company, Job } from "@prisma/client";
+import { Check, MapPin, Users } from "lucide-react";
+import type { ApplicationStatus, Company, Job } from "@prisma/client";
 import type { Dictionary } from "@/lib/i18n/dictionaries";
 import { formatAge } from "@/lib/format";
 import { linkedinStrings } from "@/lib/i18n/linkedin";
@@ -28,6 +28,7 @@ export function JobCard({
   commuteMode,
   why,
   insider,
+  applied,
 }: {
   job: Job & { company: Company };
   t: Dictionary;
@@ -41,6 +42,8 @@ export function JobCard({
   why?: React.ReactNode;
   /** "יש לך מכר בפנים" (#92): the user knows someone at this company. */
   insider?: { count: number; contactId: string };
+  /** Already submitted (by hand, from this listing, or found by the email scan). */
+  applied?: { id: string; status: ApplicationStatus; via: "email" | "manual" } | null;
 }) {
   const rs = insider ? referralStrings[localeOf(t)] : null;
   return (
@@ -63,6 +66,21 @@ export function JobCard({
             {formatAge(job.postedAt, t.dateLocale)}
           </time>
         </div>
+        {applied && (
+          <p className="relative z-10" data-testid="job-applied-badge">
+            <Link
+              href={`/dashboard#app-${applied.id}`}
+              className="border-fit/40 bg-fit/10 text-fit inline-flex min-h-8 items-center gap-1 rounded-full border px-2 text-xs font-bold"
+              title={applied.via === "email" ? t.jobs.appliedViaEmail : t.jobs.appliedViaManual}
+            >
+              <Check className="size-3.5" aria-hidden />
+              {applied.status === "APPLIED" ? t.jobs.appliedBadge : t.status[applied.status]}
+              <span className="sr-only">
+                {applied.via === "email" ? t.jobs.appliedViaEmail : t.jobs.appliedViaManual}
+              </span>
+            </Link>
+          </p>
+        )}
         <h3 className="font-heading text-[1.15rem] leading-snug font-bold sm:text-xl">
           <Link
             href={`/jobs/${job.id}`}

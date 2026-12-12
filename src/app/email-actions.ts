@@ -6,7 +6,8 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { decryptSecret } from "@/lib/email/crypto";
 import { getProvider, messageUrl } from "@/lib/email/providers";
-import { logStatusChange, undoAutoChange } from "@/lib/email/auto-apply";
+import { backfillApplicationLink, loadApps, logStatusChange, undoAutoChange } from "@/lib/email/auto-apply";
+import { findApplication } from "@/lib/email/analyze";
 import { notifyAutoChanges } from "@/lib/email/auto-notify";
 import { applyPendingCandidates, getSettings, scanUser, type ScanSummary } from "@/lib/email/scan";
 import { MAX_AUTO_THRESHOLD, MIN_AUTO_THRESHOLD, nextStatus } from "@/lib/email/score";
@@ -105,14 +106,26 @@ export async function approveEmailCandidate(formData: FormData): Promise<{ error
     confidence: c.confidence,
   };
 
-  let applicationId: string;
-  if (f.mode === "app") {
-    const app = await db.application.findFirst({ where: { id: f.applicationId ?? "", userId: user.id } });
-    if (!app) return { error: "not_found" };
-    // The user explicitly approved: apply the detected status unless it would move backwards.
+  const tracked = await loadApps(user.id);
+  const applyToExisting = async (
+    app: {
+      id: string;
+      status: ApplicationStatus;
+      statusChangedAt: Date | null;
+    },
+    link?: { jobId?: string | null; messageId?: string | null },
+  ) => {
+    // The user explicitly approved: apply the detected status, including a move the automatic scan would refuse.
     const next = nextStatus(app.status, target) ?? (app.status === target ? null : target);
     if (next) {
-      await db.application.update({ where: { id: app.id }, data: { status: next, statusChangedAt: new Date() } });
+      await db.application.update({
+        where: { id: app.id },
+        data: {
+          status: next,
+          statusChangedAt: new Date(),
+          ...(app.status === "SAVED" && next === "APPLIED" ? { appliedAt: c.receivedAt } : {}),
+        },
+      });
       await logStatusChange(db, {
         ...review,
         applicationId: app.id,
@@ -121,30 +134,27 @@ export async function approveEmailCandidate(formData: FormData): Promise<{ error
         prevStatusChangedAt: app.statusChangedAt,
       });
     }
-    applicationId = app.id;
+    if (link) await backfillApplicationLink(db, user.id, app.id, link);
+    return app.id;
+  };
+
+  let applicationId: string;
+  if (f.mode === "app") {
+    const app = await db.application.findFirst({ where: { id: f.applicationId ?? "", userId: user.id } });
+    if (!app) return { error: "not_found" };
+    applicationId = await applyToExisting(app, { jobId: c.matchedJobId, messageId: c.messageId });
   } else if (f.mode === "job") {
     const job = await db.job.findUnique({
       where: { id: f.jobId ?? "" },
       select: { id: true, title: true, company: { select: { name: true } } },
     });
     if (!job) return { error: "not_found" };
-    const existing = await db.application.findUnique({ where: { userId_jobId: { userId: user.id, jobId: job.id } } });
+    const byJob = await db.application.findUnique({ where: { userId_jobId: { userId: user.id, jobId: job.id } } });
+    const linked = byJob ? null : findApplication(tracked, job.company.name, job.title, job.id);
+    const existingId = byJob?.id ?? linked?.app.id;
+    const existing = existingId ? await db.application.findFirst({ where: { id: existingId, userId: user.id } }) : null;
     if (existing) {
-      const next = nextStatus(existing.status, target);
-      if (next) {
-        await db.application.update({
-          where: { id: existing.id },
-          data: { status: next, statusChangedAt: new Date() },
-        });
-        await logStatusChange(db, {
-          ...review,
-          applicationId: existing.id,
-          from: existing.status,
-          to: next,
-          prevStatusChangedAt: existing.statusChangedAt,
-        });
-      }
-      applicationId = existing.id;
+      applicationId = await applyToExisting(existing, { jobId: job.id, messageId: c.messageId });
     } else {
       const app = await db.application.create({
         data: {
@@ -166,6 +176,16 @@ export async function approveEmailCandidate(formData: FormData): Promise<{ error
     const title = f.title || c.title;
     const company = f.company || c.company;
     if (!title || !company) return { error: "missing_fields" };
+    const linked = findApplication(tracked, company, title, c.matchedJobId);
+    if (linked) {
+      const app = await db.application.findFirst({ where: { id: linked.app.id, userId: user.id } });
+      if (app) {
+        applicationId = await applyToExisting(app, { jobId: c.matchedJobId, messageId: c.messageId });
+        await db.emailCandidate.update({ where: { id: c.id }, data: { status: "APPROVED", applicationId } });
+        revalidatePath("/dashboard");
+        return {};
+      }
+    }
     const app = await db.application.create({
       data: {
         userId: user.id,

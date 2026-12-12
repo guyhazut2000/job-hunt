@@ -3,13 +3,13 @@ import { densityStrings } from "@/lib/i18n/density";
 import { outreachAssistantStrings } from "@/lib/i18n/outreach-assistant";
 import { BarChart3, MailCheck, MapPinned, Plus, Send } from "lucide-react";
 import Link from "next/link";
-import { addManualApplication } from "@/app/actions";
+import { ApplyDayBar } from "@/components/applications/ApplyDayBar";
+import { ManualApplicationForm } from "@/components/applications/ManualApplicationForm";
 import { AutoChangesPanel, type AutoLabels } from "@/components/email/AutoChanges";
 import { ReviewQueue } from "@/components/email/ReviewQueue";
 import { FollowUpRow } from "@/components/followup/FollowUp";
 import { Kanban } from "@/components/Kanban";
 import { ContactList } from "@/components/outreach/ContactList";
-import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
 import { getStatusHistory } from "@/lib/email/history";
 import { getReviewItems } from "@/lib/email/review";
@@ -33,6 +33,9 @@ import { salaryHubStrings } from "@/lib/i18n/salary-hub";
 import { prepStrings } from "@/lib/i18n/prep";
 import { closingStrings } from "@/lib/i18n/closing";
 import { localizedTitle } from "@/lib/i18n/titles";
+import { applyDayStrings } from "@/lib/i18n/apply-day";
+import { loadApplyDay } from "@/lib/applications/goal-server";
+import { cvStandardStrings } from "@/lib/i18n/cv-standard";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = localizedTitle("dashboard");
@@ -44,7 +47,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const es = emailSyncStrings[locale];
   const ss = statsStrings(locale);
   const ms = jobsMapStrings(locale);
-  const [apps, contacts, review, prefs] = await Promise.all([
+  const [apps, contacts, review, prefs, applyDay] = await Promise.all([
     db.application.findMany({
       where: { userId: user.id, archivedAt: null },
       orderBy: { updatedAt: "desc" },
@@ -79,6 +82,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     }),
     getReviewItems(user.id, locale),
     getPrefs(user.id),
+    loadApplyDay(user.id),
   ]);
   const byJob = new Map<string, { total: number; referred: number }>();
   for (const c of contacts) {
@@ -190,6 +194,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         </dl>
       </header>
 
+      <ApplyDayBar day={applyDay} s={applyDayStrings(locale)} />
+
       <Link
         href="/stats"
         data-testid="dashboard-stats-link"
@@ -288,30 +294,20 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           <Plus className="text-primary size-4 transition-transform group-open:rotate-45" aria-hidden />
           {t.dashboard.addManual}
         </summary>
-        <form
-          action={addManualApplication}
-          className="grid gap-3 border-t p-4 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end"
-        >
-          <div>
-            <label className="label" htmlFor="title">
-              {t.dashboard.jobTitle}
-            </label>
-            <input id="title" name="title" required className="input" />
-          </div>
-          <div>
-            <label className="label" htmlFor="company">
-              {t.dashboard.company}
-            </label>
-            <input id="company" name="company" required className="input" />
-          </div>
-          <div>
-            <label className="label" htmlFor="url">
-              {t.dashboard.url}
-            </label>
-            <input id="url" name="url" type="url" className="input" dir="ltr" />
-          </div>
-          <Button type="submit">{t.dashboard.add}</Button>
-        </form>
+        <ManualApplicationForm
+          titleLabel={t.dashboard.jobTitle}
+          companyLabel={t.dashboard.company}
+          urlLabel={t.dashboard.url}
+          urlHint={t.dashboard.addManualHint}
+          statusLabel={t.dashboard.status}
+          savedLabel={t.status.SAVED}
+          appliedLabel={t.status.APPLIED}
+          addLabel={t.dashboard.add}
+          invalid={t.dashboard.manualInvalid}
+          added={t.dashboard.manualAdded}
+          cvText={cvStandardStrings(locale).kanbanGate.text}
+          cvCta={cvStandardStrings(locale).kanbanGate.cta}
+        />
       </details>
 
       {items.length === 0 && <p className="text-muted-foreground">{t.dashboard.empty}</p>}
