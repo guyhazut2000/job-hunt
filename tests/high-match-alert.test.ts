@@ -38,6 +38,7 @@ vi.mock("@/lib/db", () => ({
     user: { findMany: vi.fn(async () => store.users) },
     job: { count: vi.fn(async () => store.newJobs) },
     company: { findMany: vi.fn(async () => []) },
+    application: { findMany: vi.fn(async () => []) },
     notification: {
       count: vi.fn(async ({ where }: { where: { userId: string } }) => store.sentToday[where.userId] ?? 0),
     },

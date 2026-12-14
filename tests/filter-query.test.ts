@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildFilterQuery, CHOICE_DELAY, delayFor, sameQuery, TYPING_DELAY } from "@/lib/jobs/filter-query";
+import {
+  buildFilterQuery,
+  CHOICE_DELAY,
+  collapseHideApplied,
+  delayFor,
+  sameQuery,
+  TYPING_DELAY,
+} from "@/lib/jobs/filter-query";
 
 describe("buildFilterQuery", () => {
   const owned = ["posted", "city", "role", "sort", "q"];
@@ -20,6 +27,31 @@ describe("buildFilterQuery", () => {
       ]),
     ).toBe("");
     expect(buildFilterQuery("?page=2", owned, [["role", "BACKEND"]])).toBe("?role=BACKEND");
+  });
+  it("omits hideApplied when the default-on box is checked, and keeps an explicit off", () => {
+    const owned = ["posted", "hideApplied", "workMode"];
+    expect(
+      buildFilterQuery("?sort=personal", owned, [
+        ["hideApplied", "0"],
+        ["hideApplied", "1"],
+        ["posted", "7d"],
+        ["workMode", "HYBRID"],
+        ["workMode", "REMOTE"],
+      ]),
+    ).toBe("?sort=personal&posted=7d&workMode=HYBRID&workMode=REMOTE");
+    expect(
+      buildFilterQuery("?sort=personal&hideApplied=0", owned, [
+        ["hideApplied", "0"],
+        ["posted", "7d"],
+      ]),
+    ).toBe("?sort=personal&posted=7d&hideApplied=0");
+    expect(
+      collapseHideApplied([
+        ["hideApplied", "0"],
+        ["hideApplied", "1"],
+        ["posted", "7d"],
+      ]),
+    ).toEqual([["posted", "7d"]]);
   });
   it("de-duplicates a value submitted twice", () => {
     expect(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activeFilterCount,
+  appliedHideScope,
   clearedFilters,
   compareJobs,
   effectiveSort,
@@ -105,6 +106,25 @@ describe("job filters: where clause", () => {
       none: { userId: "u1", status: { in: expect.not.arrayContaining(["SAVED"]) } },
     });
   });
+  it("hides applied jobs by default, and hideApplied=0 turns that off", () => {
+    expect(parseFilters({}).hideApplied).toBe(true);
+    expect(parseFilters({ hideApplied: ["0", "1"] }).hideApplied).toBe(true);
+    expect(appliedHideScope(parseFilters({}))).toBe("applied");
+    expect(appliedHideScope(parseFilters({ hide: "saved", hideApplied: "0" }))).toBe("all");
+    expect(appliedHideScope(parseFilters({ hide: "applied", hideApplied: "0" }))).toBeNull();
+    const hidden = filtersToWhere(parseFilters({}), { userId: "u1" });
+    expect(hidden.applications).toEqual({
+      none: { userId: "u1", status: { in: ["APPLIED", "SCREENING", "INTERVIEW", "OFFER", "REJECTED"] } },
+    });
+    expect(filtersToWhere(parseFilters({}), { userId: "u1", appliedJobIds: ["j9"] }).AND).toEqual([
+      { id: { notIn: ["j9"] } },
+    ]);
+    const shown = filtersToWhere(parseFilters({ hideApplied: "0" }), { userId: "u1", appliedJobIds: ["j9"] });
+    expect(shown.applications).toBeUndefined();
+    expect(shown.AND).toBeUndefined();
+    expect(filtersToQuery(parseFilters({}))).toBe("");
+    expect(filtersToQuery(parseFilters({ hideApplied: "0", q: "go" }))).toBe("?q=go&hideApplied=0");
+  });
   it("combines text search with the city OR", () => {
     const where = filtersToWhere(parseFilters({ q: "react", city: "Haifa" }));
     expect(where.AND).toHaveLength(2);
@@ -189,9 +209,11 @@ describe("filter URLs & chips", () => {
     expect(withoutValue(f, "level", "SENIOR")).toMatchObject({ level: ["LEAD"], page: 1, posted: "7d" });
     expect(withoutValue(f, "posted")).toMatchObject({ posted: undefined, level: ["SENIOR", "LEAD"] });
   });
-  it("clear-all keeps the sort", () => {
+  it("clear-all keeps the sort and the applied-jobs choice", () => {
     const f = parseFilters({ level: "SENIOR", sort: "title", q: "x" });
     expect(filtersToQuery(clearedFilters(f))).toBe("?sort=title");
+    const off = parseFilters({ level: "SENIOR", sort: "title", hideApplied: "0" });
+    expect(filtersToQuery(clearedFilters(off))).toBe("?hideApplied=0&sort=title");
   });
   it("counts active filters but not sort/page", () => {
     expect(activeFilterCount(parseFilters({ level: ["SENIOR", "LEAD"], q: "x", sort: "title", page: "2" }))).toBe(3);
