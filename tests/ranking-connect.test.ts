@@ -35,6 +35,7 @@ vi.mock("@/lib/db", () => ({
     },
     job: { count: vi.fn(async () => store.jobs.length), findMany: vi.fn(async () => store.jobs) },
     company: { findMany: vi.fn(async () => []) },
+    application: { findMany: vi.fn(async () => []) },
     profile: { findUnique: vi.fn(async () => store.profile) },
   },
 }));

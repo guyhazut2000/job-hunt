@@ -1,4 +1,5 @@
 import type { Job } from "@prisma/client";
+import { loadReconciledJobIdsForUsers } from "@/lib/applications/applied-match";
 import { db } from "@/lib/db";
 import type { Locale } from "@/lib/i18n/dictionaries";
 import { fill, notificationStrings } from "@/lib/i18n/notifications";
@@ -79,20 +80,23 @@ export async function runFollowedCompanyAlerts(now = new Date()): Promise<Compan
     await db.companyFollow.updateMany({ where: { id: { in: ids } }, data: { lastCheckedAt: now } });
     return summary;
   }
-  const seen = alreadyAlerted(
-    await db.notification.findMany({
-      where: {
-        userId: { in: [...new Set(follows.map((f) => f.userId))] },
-        kind: "JOB_MATCH",
-        createdAt: { gt: oldest },
-      },
-      select: { userId: true, data: true },
-      take: 5000,
-    }),
-  );
+  const userIds = [...new Set(follows.map((f) => f.userId))];
+  const [seen, hideIds] = await Promise.all([
+    db.notification
+      .findMany({
+        where: { userId: { in: userIds }, kind: "JOB_MATCH", createdAt: { gt: oldest } },
+        select: { userId: true, data: true },
+        take: 5000,
+      })
+      .then(alreadyAlerted),
+    loadReconciledJobIdsForUsers(userIds),
+  ]);
   for (const f of follows) {
     const known = seen.get(f.userId);
-    const jobs = fresh.filter((j) => j.companyId === f.companyId && j.createdAt > f.lastCheckedAt && !known?.has(j.id));
+    const hidden = new Set(hideIds.get(f.userId)?.applied ?? []);
+    const jobs = fresh.filter(
+      (j) => j.companyId === f.companyId && j.createdAt > f.lastCheckedAt && !known?.has(j.id) && !hidden.has(j.id),
+    );
     if (jobs.length) {
       const locale: Locale = f.user.locale === "en" ? "en" : "he";
       const created = await notify(

@@ -19,6 +19,8 @@ import { hasScorableProfile, scoreMatch, toCandidate } from "@/lib/profile/score
 import { shouldAutoStartOnboarding } from "@/lib/profile/onboarding";
 import {
   activeFilterCount,
+  appliedHideScope,
+  appliedJobsWhere,
   clearedFilters,
   compareJobs,
   effectiveSort,
@@ -28,6 +30,7 @@ import {
   needsScoring,
   PAGE_SIZE,
   parseFilters,
+  setHideApplied,
   SORTS,
   sortToOrderBy,
   withoutValue,
@@ -60,6 +63,7 @@ import { lastScanSafe } from "@/lib/ingestion/last-scan-server";
 import { formatDateTime } from "@/lib/format";
 import { SaveSearchButton } from "@/components/notifications/SaveSearchButton";
 import { notificationStrings } from "@/lib/i18n/notifications";
+import { loadReconciledJobIds } from "@/lib/applications/applied-match";
 import { alertFilters, defaultSearchName } from "@/lib/notifications/saved-search";
 import { localizedTitle } from "@/lib/i18n/titles";
 import { getRankingPrefs, rankPersonal } from "@/lib/ranking/server";
@@ -120,7 +124,11 @@ export default async function JobsPage({
 
   // Facet counts are over all open roles (cheap: a handful of grouped queries on ~600 rows).
   const active = { isActive: true } as const;
-  const [fnG, domainG, levelG, typeG, modeG, companyG, locRows, techRows] = await Promise.all([
+  // Default on for a signed-in user. Ids cover applications that aren't linked by jobId
+  // (manual add and Gmail sync reconciled by posting URL or company + role).
+  const scope = userId ? appliedHideScope(filters) : null;
+  const reconciledPromise = userId && scope ? loadReconciledJobIds(userId, scope) : Promise.resolve([] as string[]);
+  const [fnG, domainG, levelG, typeG, modeG, companyG, locRows, techRows, reconciledIds] = await Promise.all([
     db.job.groupBy({ by: ["jobFunction"], where: active, _count: true }),
     db.job.groupBy({ by: ["domain"], where: active, _count: true }),
     db.job.groupBy({ by: ["level"], where: active, _count: true }),
@@ -131,6 +139,7 @@ export default async function JobsPage({
     db.$queryRaw<{ tag: string; n: bigint }[]>`
       SELECT tag, count(*) AS n FROM (SELECT unnest("techStack") AS tag FROM "Job" WHERE "isActive") t
       GROUP BY tag ORDER BY n DESC LIMIT 200`,
+    reconciledPromise,
   ]);
   const companyRows = await db.company.findMany({
     where: { id: { in: companyG.map((c) => c.companyId) } },
@@ -138,16 +147,28 @@ export default async function JobsPage({
   });
   // Company names/domains are resolved to ids up front so the text search stays index-friendly.
   const companyMatches = terms.length ? matchCompanies(terms, companyRows) : undefined;
-  const baseWhere = filtersToWhere(filters, { userId, companyMatches, terms });
+  const whereCtx = { userId, companyMatches, terms, appliedJobIds: reconciledIds };
+  const baseWhere = filtersToWhere(filters, whereCtx);
+  // Same filters with the applied-jobs exclusion lifted, so the hidden count matches what the
+  // query removed (including a max-commute cut). Only the applied scope gets that note.
+  const hidingApplied = scope === "applied";
+  const openWhere = hidingApplied
+    ? filtersToWhere(
+        { ...filters, hideApplied: false, hide: filters.hide.filter((h) => h !== "applied") },
+        { userId, companyMatches, terms },
+      )
+    : null;
   const departure = parseDeparture(filters.dep);
   const commuteOpts = origin ? { origin: origin.point, departure } : null;
 
-  // Commute filter / sort: one cached, batched matrix over every matching job's places.
+  // Commute filter / sort: one cached, batched matrix. When hiding applied jobs the matrix runs on
+  // the open set, then those jobs are dropped, so the banner count respects the commute cap.
   let commuteOrder: string[] | null = null;
   let estimated = false;
+  let hiddenApplied = 0;
   if (commuteOpts && (sort === "commute" || filters.maxc)) {
     const light = await db.job.findMany({
-      where: baseWhere,
+      where: openWhere ?? baseWhere,
       select: { id: true, geoPlaces: true, geoPrecision: true, company: { select: companyGeoSelect } },
     });
     const { byJob, batch } = await commuteForJobs(light, commuteOpts);
@@ -155,7 +176,21 @@ export default async function JobsPage({
     const sec = (j: { id: string }) => commuteSeconds(byJob.get(j.id), filters.cmode);
     let list = filterByCommute(light, sec, filters.maxc ?? null);
     if (sort === "commute") list = sortByCommute(list, sec);
-    commuteOrder = list.map((j) => j.id);
+    let ids = list.map((j) => j.id);
+    if (hidingApplied && userId && ids.length) {
+      const hiddenRows = await db.job.findMany({
+        where: { AND: [{ id: { in: ids } }, appliedJobsWhere(userId, reconciledIds)] },
+        select: { id: true },
+      });
+      const hidden = new Set(hiddenRows.map((r) => r.id));
+      hiddenApplied = hidden.size;
+      ids = ids.filter((id) => !hidden.has(id));
+    }
+    commuteOrder = ids;
+  } else if (hidingApplied && userId && openWhere) {
+    hiddenApplied = await db.job.count({
+      where: { AND: [openWhere, appliedJobsWhere(userId, reconciledIds)] },
+    });
   }
   const where = filters.maxc && commuteOrder ? { AND: [baseWhere, { id: { in: commuteOrder } }] } : baseWhere;
   const commuteRank = new Map((commuteOrder ?? []).map((id, i) => [id, i]));
@@ -349,10 +384,12 @@ export default async function JobsPage({
   const ns = notificationStrings(locale);
 
   // Strip of the best matches, only when the list itself isn't already match-ordered.
+  const appliedHidden = new Set(hidingApplied ? reconciledIds : []);
   const top =
     candidate && !isMap && sort !== "match" && sort !== "personal" && filters.page === 1 && nFilters === 0
       ? [...scoredAll]
           .sort((a, b) => b.score - a.score)
+          .filter((x) => !appliedHidden.has(x.job.id))
           .slice(0, 3)
           .filter((x) => x.score >= 40)
       : [];
@@ -369,7 +406,15 @@ export default async function JobsPage({
   if (filters.posted) chip("posted", s.postedChip[filters.posted]);
   if (filters.minMatch) chip("minMatch", fill(s.minMatchChip, filters.minMatch));
   if (filters.fit) chip("fit", s.fitChip);
-  for (const h of filters.hide) chip("hide", s.hideChip[h], h);
+  for (const h of filters.hide) {
+    if (h === "applied") {
+      chips.push({
+        key: "hide:applied",
+        label: s.hideChip.applied,
+        href: href(setHideApplied(filters, false)),
+      });
+    } else chip("hide", s.hideChip[h], h);
+  }
   for (const v of filters.domain) chip("domain", DOMAIN_LABELS[locale][v as JobDomain] ?? v, v);
   for (const v of filters.fn) chip("fn", s.functions[v as keyof typeof s.functions] ?? v, v);
   if (filters.role) chip("role", t.roles[filters.role]);
@@ -499,6 +544,20 @@ export default async function JobsPage({
           <FilterSheet label={t.ui.filters} count={nFilters}>
             <JobFilterForm {...formProps} idPrefix="m" />
           </FilterSheet>
+          {userId && (
+            <Link
+              href={href(setHideApplied(filters, !filters.hideApplied))}
+              aria-pressed={filters.hideApplied}
+              data-testid="hide-applied-toggle"
+              className={
+                filters.hideApplied
+                  ? "bg-foreground text-background inline-flex min-h-11 items-center rounded-md px-3 text-sm font-bold sm:min-h-9"
+                  : "border-input hover:bg-muted inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-semibold sm:min-h-9"
+              }
+            >
+              {s.hideApplied}
+            </Link>
+          )}
           <SortMenu
             label={s.sortLabel}
             heading={s.sortBy}
@@ -558,6 +617,19 @@ export default async function JobsPage({
             ))}
           </nav>
         </div>
+
+        {userId && filters.hideApplied && hiddenApplied > 0 && (
+          <p className="text-muted-foreground -mb-2 text-sm" data-testid="hidden-applied">
+            {hiddenApplied === 1 ? s.hiddenAppliedOne : fill(s.hiddenApplied, hiddenApplied)}{" "}
+            <Link
+              href={href(setHideApplied(filters, false))}
+              className="text-primary font-semibold underline-offset-4 hover:underline"
+              data-testid="hidden-applied-show"
+            >
+              {s.showApplied}
+            </Link>
+          </p>
+        )}
 
         <CommuteBar
           s={ms}

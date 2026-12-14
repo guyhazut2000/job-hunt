@@ -150,10 +150,12 @@ export function JobFilterForm({
       </Section>
 
       {signedIn && (
-        <Section title={s.sections.hide} count={filters.hide.length}>
+        <Section title={s.sections.hide} count={filters.hide.length} open>
           <div className="flex flex-col">
             <Check name="hide" value="saved" checked={filters.hide.includes("saved")} label={s.hideSaved} />
-            <Check name="hide" value="applied" checked={filters.hide.includes("applied")} label={s.hideApplied} />
+            {/* Unchecked boxes are omitted from the GET form. The hidden 0 makes "off" explicit; 1 wins when checked. */}
+            <input type="hidden" name="hideApplied" value="0" />
+            <Check name="hideApplied" value="1" checked={filters.hideApplied} label={s.hideApplied} />
           </div>
         </Section>
       )}

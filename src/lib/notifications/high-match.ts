@@ -1,4 +1,5 @@
 import type { Company, Job } from "@prisma/client";
+import { loadReconciledJobIdsForUsers } from "@/lib/applications/applied-match";
 import { db } from "@/lib/db";
 import type { Locale } from "@/lib/i18n/dictionaries";
 import { fill, notificationStrings } from "@/lib/i18n/notifications";
@@ -99,11 +100,15 @@ export async function runHighMatchAlerts(now = new Date()): Promise<HighMatchSum
   const starts = users.map((u) => windowStart(u.notificationPrefs?.highMatchCheckedAt, now));
   const oldest = new Date(Math.min(...starts.map((d) => d.getTime())));
   const anyNew = await db.job.count({ where: { isActive: true, createdAt: { gt: oldest, lte: now } } });
-  const companies = anyNew
-    ? await db.company.findMany({
-        select: { id: true, slug: true, name: true, website: true, nameHe: true, aliases: true },
-      })
-    : [];
+  const [companies, hideIds] = anyNew
+    ? await Promise.all([
+        db.company.findMany({
+          select: { id: true, slug: true, name: true, website: true, nameHe: true, aliases: true },
+        }),
+        // `hide: saved` drops the whole tracker. Unlinked rows still need URL / company+role ids.
+        loadReconciledJobIdsForUsers(users.map((u) => u.id)),
+      ])
+    : [[], new Map()];
   const dayStart = israelDayStart(now);
 
   for (const [i, u] of users.entries()) {
@@ -114,7 +119,11 @@ export async function runHighMatchAlerts(now = new Date()): Promise<HighMatchSum
     if (anyNew && (candidate || hasKeywords(prefs))) {
       summary.users++;
       const eff = toEffective(u.notificationPrefs);
-      const where = filtersToWhere(parseFilters({ hide: "saved" }), { userId: u.id, now });
+      const where = filtersToWhere(parseFilters({ hide: "saved" }), {
+        userId: u.id,
+        now,
+        appliedJobIds: hideIds.get(u.id)?.all ?? [],
+      });
       const { rows } = await rankPersonal({
         userId: u.id,
         where: { AND: [where, { createdAt: { gt: since, lte: now } }] },

@@ -1,8 +1,9 @@
 import type { Company, Job } from "@prisma/client";
+import { loadReconciledJobIdsForUsers } from "@/lib/applications/applied-match";
 import { db } from "@/lib/db";
 import { fill, notificationStrings } from "@/lib/i18n/notifications";
 import type { Locale } from "@/lib/i18n/dictionaries";
-import { filtersToQuery, filtersToWhere, parseFilters, type JobFilters } from "@/lib/jobs/filters";
+import { appliedHideScope, filtersToQuery, filtersToWhere, parseFilters, type JobFilters } from "@/lib/jobs/filters";
 import { matchCompanies } from "@/lib/jobs/search";
 import { hasScorableProfile, toCandidate } from "@/lib/profile/score";
 import { EMPTY_PREFS, hasKeywords } from "@/lib/ranking/personal";
@@ -138,16 +139,21 @@ export async function runSavedSearchAlerts(now = new Date()): Promise<SavedSearc
     await db.savedSearch.updateMany({ where: { id: { in: searches.map((s) => s.id) } }, data: { lastCheckedAt: now } });
     return summary;
   }
-  const [companies, lexicon] = await Promise.all([
+  const [companies, lexicon, hideIds] = await Promise.all([
     db.company.findMany({ select: { id: true, slug: true, name: true, website: true, nameHe: true, aliases: true } }),
     loadCompanyLexicon(),
+    loadReconciledJobIdsForUsers([...new Set(searches.map((s) => s.userId))]),
   ]);
 
   for (const s of searches) {
     const f = parseStoredQuery(s.query);
     const terms = parseSearchQuery(f.q, { companies: lexicon });
     const companyMatches = terms.length ? matchCompanies(terms, companies) : undefined;
-    const where = filtersToWhere(f, { userId: s.userId, companyMatches, terms, now });
+    // Same default as /jobs: a stored search hides applied jobs unless it was saved with hideApplied=0.
+    const scope = appliedHideScope(f);
+    const row = hideIds.get(s.userId);
+    const appliedJobIds = scope === "all" ? (row?.all ?? []) : scope === "applied" ? (row?.applied ?? []) : [];
+    const where = filtersToWhere(f, { userId: s.userId, companyMatches, terms, now, appliedJobIds });
     let jobs = await db.job.findMany({
       where: { AND: [where, { createdAt: { gt: s.lastCheckedAt, lte: now } }] },
       include: { company: true },

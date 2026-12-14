@@ -181,6 +181,8 @@ export async function searchJobs(input: SearchJobsInput, ctx: ChatContext): Prom
     type: [],
     company: [],
     hide: [],
+    // The jobs list hides applied roles by default. Chat still returns them when the user asks.
+    hideApplied: false,
     page: 1,
   };
   const where = filtersToWhere(filters, { userId: ctx.userId, companyMatches, terms });

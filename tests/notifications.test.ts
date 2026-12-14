@@ -100,6 +100,9 @@ describe("saved searches", () => {
     expect(q).not.toMatch(/sort=|page=|view=/);
     expect(normalizeSearchQuery(q)).toBe(q);
     expect(normalizeSearchQuery("sort=newest")).toBe("");
+    expect(normalizeSearchQuery("q=react&hideApplied=0")).toBe("q=react&hideApplied=0");
+    expect(parseStoredQuery("q=react").hideApplied).toBe(true);
+    expect(parseStoredQuery("q=react&hideApplied=0").hideApplied).toBe(false);
   });
 
   it("round-trips a stored query into filters", () => {

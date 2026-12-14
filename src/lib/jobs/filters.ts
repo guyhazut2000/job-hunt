@@ -55,6 +55,11 @@ export interface JobFilters {
   /** Only companies whose open roles fit the user's profile. */
   fit?: boolean;
   hide: HideOption[];
+  /**
+   * Hide jobs the signed-in user already applied to. On unless the URL says `hideApplied=0`.
+   * Omitted from the active-filter count: it is the default, not an extra narrowing.
+   */
+  hideApplied: boolean;
   /** Explicit sort from the URL; `undefined` means "the default for this user". */
   sort?: SortKey;
   page: number;
@@ -117,6 +122,7 @@ export function parseFilters(params: Params): JobFilters {
     minMatch: (MIN_MATCH_OPTIONS as readonly number[]).includes(minMatch) ? minMatch : undefined,
     fit: one(params.fit) === "1" ? true : undefined,
     hide: pick(params.hide, HIDE_OPTIONS),
+    hideApplied: parseHideApplied(params),
     sort: sort && (SORTS as readonly string[]).includes(sort) ? (sort as SortKey) : undefined,
     page,
     view: one(params.view) === "map" ? "map" : undefined,
@@ -135,6 +141,17 @@ function parseFrom(v: string | undefined): string | undefined {
   if (!p) return undefined;
   const r = roundOrigin(p);
   return `${r.lat.toFixed(3)},${r.lng.toFixed(3)}`;
+}
+
+/**
+ * Missing means on. `hideApplied=0` alone means off. The filter checkbox submits a hidden `0`
+ * plus `1` when checked, and `1` wins.
+ */
+function parseHideApplied(params: Params): boolean {
+  const values = all(params.hideApplied).map((v) => v.toLowerCase());
+  if (values.some((v) => v === "1" || v === "true" || v === "on")) return true;
+  if (values.some((v) => v === "0" || v === "false" || v === "off")) return false;
+  return true;
 }
 
 function parseDep(v: string | undefined): string | undefined {
@@ -187,6 +204,40 @@ export interface WhereContext {
    * aliases). Must be the same terms `companyMatches` was built from.
    */
   terms?: SearchTerm[];
+  /**
+   * Catalog job ids matched to this user's applications by posting URL or company + role,
+   * on top of rows linked by `Application.jobId`. Used only while a hide scope is active.
+   */
+  appliedJobIds?: readonly string[];
+}
+
+/**
+ * Which tracker rows to exclude. `saved` hides the whole tracker and wins over the toggle.
+ * `null` means the user turned the applied-jobs filter off (`hideApplied=0`).
+ */
+export function appliedHideScope(f: Pick<JobFilters, "hide" | "hideApplied">): "all" | "applied" | null {
+  if (f.hide.includes("saved")) return "all";
+  if (f.hideApplied === false) return null;
+  return "applied";
+}
+
+/** Jobs this user already applied to: a linked application, or an id reconciled outside the foreign key. */
+export function appliedJobsWhere(userId: string, extraIds: readonly string[]): Prisma.JobWhereInput {
+  const linked: Prisma.JobWhereInput = {
+    applications: { some: { userId, status: { in: [...APPLIED_STATUSES] } } },
+  };
+  if (!extraIds.length) return linked;
+  return { OR: [linked, { id: { in: [...extraIds] } }] };
+}
+
+/** Turn the applied-jobs filter on or off. Off also drops the legacy `hide=applied` param. */
+export function setHideApplied(f: JobFilters, on: boolean): JobFilters {
+  return {
+    ...f,
+    hideApplied: on,
+    hide: on ? f.hide : f.hide.filter((h) => h !== "applied"),
+    page: 1,
+  };
 }
 
 export function filtersToWhere(f: JobFilters, ctx: WhereContext = {}): Prisma.JobWhereInput {
@@ -206,11 +257,14 @@ export function filtersToWhere(f: JobFilters, ctx: WhereContext = {}): Prisma.Jo
     const now = ctx.now ?? new Date();
     where.postedAt = { gte: new Date(now.getTime() - POSTED_WINDOWS[f.posted] * 86_400_000) };
   }
-  if (ctx.userId && f.hide.length) {
-    const hideAll = f.hide.includes("saved"); // saved ⊇ applied: anything in the tracker
+  // Default for a signed-in user: drop jobs they already applied to (linked row, or ids the caller
+  // reconciled by posting URL / company + role). `hide=saved` still hides the whole tracker.
+  const scope = ctx.userId ? appliedHideScope(f) : null;
+  if (scope && ctx.userId) {
     where.applications = {
-      none: hideAll ? { userId: ctx.userId } : { userId: ctx.userId, status: { in: [...APPLIED_STATUSES] } },
+      none: scope === "all" ? { userId: ctx.userId } : { userId: ctx.userId, status: { in: [...APPLIED_STATUSES] } },
     };
+    if (ctx.appliedJobIds?.length) and.push({ id: { notIn: [...ctx.appliedJobIds] } });
   }
   if (f.q) and.push(...searchWhere(ctx.terms ?? parseSearchQuery(f.q), ctx.companyMatches));
   if (and.length) where.AND = and;
@@ -302,6 +356,11 @@ export function activeFilterCount(f: JobFilters): number {
 export function filtersToQuery(f: Partial<JobFilters>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(f)) {
+    // On is the default, so only the off state is written (`hideApplied=0`).
+    if (k === "hideApplied") {
+      if (v === false) sp.set(k, "0");
+      continue;
+    }
     if (v === undefined || v === "" || v === false) continue;
     if (k === "page" && v === 1) continue;
     if (Array.isArray(v)) for (const x of v) sp.append(k, String(x));
@@ -318,12 +377,13 @@ export function withoutValue(f: JobFilters, key: keyof JobFilters, value?: strin
   return { ...f, [key]: undefined, page: 1 };
 }
 
-/** Clear every filter but keep the user's chosen sort, view and commute setup (origin/mode/departure). */
+/** Clear every filter but keep sort, view, the applied-jobs toggle and the commute setup. */
 export function clearedFilters(f: JobFilters): JobFilters {
   return {
     ...parseFilters({}),
     sort: f.sort,
     view: f.view,
+    hideApplied: f.hideApplied,
     from: f.from,
     origin: f.origin,
     cmode: f.cmode,

@@ -45,6 +45,7 @@ vi.mock("@/lib/db", () => ({
     },
     notification: { findMany: vi.fn(async () => store.matchAlerts) },
     company: { findMany: vi.fn(async () => store.companies) },
+    application: { findMany: vi.fn(async () => []) },
     scanFailureAlert: {
       create: vi.fn(async ({ data }: { data: { companyId: string; streakKey: string } }) => {
         const key = `${data.companyId}|${data.streakKey}`;
