@@ -547,6 +547,7 @@ export default async function JobsPage({
           {userId && (
             <Link
               href={href(setHideApplied(filters, !filters.hideApplied))}
+              prefetch={false}
               aria-pressed={filters.hideApplied}
               data-testid="hide-applied-toggle"
               className={
@@ -623,6 +624,7 @@ export default async function JobsPage({
             {hiddenApplied === 1 ? s.hiddenAppliedOne : fill(s.hiddenApplied, hiddenApplied)}{" "}
             <Link
               href={href(setHideApplied(filters, false))}
+              prefetch={false}
               className="text-primary font-semibold underline-offset-4 hover:underline"
               data-testid="hidden-applied-show"
             >
